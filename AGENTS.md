@@ -101,3 +101,21 @@ the published Roblox experience.
 
 The in-game version label displays game.PlaceVersion automatically.
 Do not replace it with a manually maintained version number.
+
+## Preserve the Studio Development Environment
+
+Roblox Studio is the developer's working environment.
+Do not leave its configuration or normal editor behavior
+altered as a side effect of project work.
+
+- Preserve standard editor camera controls, navigation,
+  input behavior, and Studio settings.
+- Temporary changes made for screenshots, inspection,
+  automation, or testing must be restored upon completion.
+- If manipulating the editor camera, preserve its original
+  CameraType, CFrame, Focus, and FieldOfView, and restore
+  them afterward.
+- Do not confuse temporary editor state with intentional
+  changes to runtime gameplay behavior.
+- Verify that normal Studio interaction has been restored
+  before handing control back to the developer.

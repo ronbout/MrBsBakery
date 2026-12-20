@@ -1,7 +1,8 @@
 --!strict
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
+assert(player)
+local playerGui = player:WaitForChild("PlayerGui") :: PlayerGui
 local versionInfoGui = playerGui:WaitForChild("VersionInfoGui") :: ScreenGui
 local versionLabel = versionInfoGui:WaitForChild("TextLabel") :: TextLabel
 
