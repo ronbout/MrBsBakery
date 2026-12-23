@@ -1,0 +1,78 @@
+--!strict
+local Recipes = require(script.Parent.BakeryRecipes)
+
+export type Presentation = {
+	name: string,
+	equipment: string,
+	instruction: string,
+	load: string,
+	watch: string,
+	collect: string,
+	carry: string,
+	loading: string,
+	ready: string,
+	unloading: string,
+	busy: string,
+	watching: string,
+}
+
+local presentationByMethod: { [Recipes.CookingMethod]: Presentation } = {
+	bake = {
+		name = "Baking",
+		equipment = "Oven",
+		instruction = "Bake for %d seconds in oven (%d before your first sale). Pull the tray when ready.",
+		load = "Load oven",
+		watch = "Watch bake",
+		collect = "Pull tray",
+		carry = "Load the oven",
+		loading = "Loading the oven",
+		ready = "Pull the baked tray",
+		unloading = "Pulling the tray",
+		busy = "Tray ready · oven occupied",
+		watching = "Watch the oven",
+	},
+	deepFry = {
+		name = "Deep frying",
+		equipment = "Deep fryer",
+		instruction = "Deep fry for %d seconds (%d before your first sale). Lift the basket and drain.",
+		load = "Lower basket",
+		watch = "Watch frying",
+		collect = "Lift basket",
+		carry = "Go to the fryer",
+		loading = "Lowering the basket",
+		ready = "Lift the basket",
+		unloading = "Draining the basket",
+		busy = "Fryer occupied",
+		watching = "Watch the fryer",
+	},
+	griddle = {
+		name = "Griddling",
+		equipment = "Griddle",
+		instruction = "Cook on the griddle for %d seconds (%d before your first sale). Remove when ready.",
+		load = "Use griddle",
+		watch = "Watch cooking",
+		collect = "Remove batch",
+		carry = "Go to the griddle",
+		loading = "Loading the griddle",
+		ready = "Remove from griddle",
+		unloading = "Removing the batch",
+		busy = "Griddle occupied",
+		watching = "Watch the griddle",
+	},
+	steam = {
+		name = "Steaming",
+		equipment = "Steamer",
+		instruction = "Steam for %d seconds (%d before your first sale). Remove the basket when ready.",
+		load = "Load steamer",
+		watch = "Watch steaming",
+		collect = "Remove basket",
+		carry = "Go to the steamer",
+		loading = "Loading the steamer",
+		ready = "Remove the basket",
+		unloading = "Removing the basket",
+		busy = "Steamer occupied",
+		watching = "Watch the steamer",
+	},
+}
+
+return table.freeze(presentationByMethod)

@@ -8,14 +8,17 @@ local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
-local remote = ReplicatedStorage:WaitForChild("BakeryAction") :: RemoteEvent
+local bakeryActionRemote = ReplicatedStorage:WaitForChild("BakeryAction") :: RemoteEvent
 local Config = require(ReplicatedStorage:WaitForChild("source"):WaitForChild("BakeryConfig"))
+local Recipes = require(ReplicatedStorage:WaitForChild("source"):WaitForChild("BakeryRecipes"))
+local CookingText = require(ReplicatedStorage:WaitForChild("source"):WaitForChild("BakeryCookingText"))
+local RecipeCard = require(script.Parent:WaitForChild("BakeryRecipeCard"))
 local cream = Color3.fromRGB(255, 243, 224)
 local berry = Color3.fromRGB(116, 41, 64)
 local pink = Color3.fromRGB(240, 174, 188)
 local mint = Color3.fromRGB(185, 222, 196)
 local shade = Color3.fromRGB(69, 39, 47)
-local function screen(name: string, insets: Enum.ScreenInsets): ScreenGui
+local function createScreenGui(name: string, insets: Enum.ScreenInsets): ScreenGui
 	local gui = Instance.new("ScreenGui")
 	gui.Name = name
 	gui.ResetOnSpawn = false
@@ -24,24 +27,31 @@ local function screen(name: string, insets: Enum.ScreenInsets): ScreenGui
 	return gui
 end
 
-local function corners(parent: GuiObject, radius: number)
+local function addCorners(parent: GuiObject, radius: number)
 	local corner = Instance.new("UICorner")
 	corner.CornerRadius = UDim.new(0, radius)
 	corner.Parent = parent
 end
 
-local function panel(name: string, parent: Instance, size: UDim2, color: Color3): Frame
+local function createPanel(name: string, parent: Instance, size: UDim2, color: Color3): Frame
 	local frame = Instance.new("Frame")
 	frame.Name = name
 	frame.Size = size
 	frame.BackgroundColor3 = color
 	frame.BorderSizePixel = 0
 	frame.Parent = parent
-	corners(frame, 14)
+	addCorners(frame, 14)
 	return frame
 end
 
-local function label(name: string, parent: Instance, size: UDim2, pos: UDim2, color: Color3, fontSize: number): TextLabel
+local function createLabel(
+	name: string,
+	parent: Instance,
+	size: UDim2,
+	pos: UDim2,
+	color: Color3,
+	fontSize: number
+): TextLabel
 	local item = Instance.new("TextLabel")
 	item.Name = name
 	item.Size = size
@@ -54,7 +64,7 @@ local function label(name: string, parent: Instance, size: UDim2, pos: UDim2, co
 	return item
 end
 
-local function button(name: string, parent: Instance, size: UDim2, color: Color3, ink: Color3): TextButton
+local function createButton(name: string, parent: Instance, size: UDim2, color: Color3, ink: Color3): TextButton
 	local item = Instance.new("TextButton")
 	item.Name = name
 	item.Size = size
@@ -64,623 +74,1137 @@ local function button(name: string, parent: Instance, size: UDim2, color: Color3
 	item.TextColor3 = ink
 	item.BackgroundColor3 = color
 	item.Parent = parent
-	corners(item, 12)
+	addCorners(item, 12)
 	return item
 end
 
-local gui = screen("BakeryOrderHUD", Enum.ScreenInsets.CoreUISafeInsets)
-local targetsGui = screen("PastryWells", Enum.ScreenInsets.DeviceSafeInsets)
-targetsGui.Enabled = false
+local orderHUD = createScreenGui("BakeryOrderHUD", Enum.ScreenInsets.CoreUISafeInsets)
+local stationTargetsGui = createScreenGui("PastryWells", Enum.ScreenInsets.DeviceSafeInsets)
+stationTargetsGui.Enabled = false
+local recipeCard = RecipeCard.new(player:WaitForChild("PlayerGui") :: PlayerGui)
 
-type Order = {
-	id: number, slot: number, recipe: string, flavor: string, name: string, phase: string,
-	step: string, glaze: string?, endsAt: number, duration: number, filled: {boolean}, count: number, frost: {number}, oven: number?,
-	selected: boolean?, stocked: boolean?, mixProgress: number?,
+type OrderSnapshot = {
+	id: number,
+	slot: number,
+	recipe: Recipes.Id,
+	flavor: string,
+	name: string,
+	phase: string,
+	step: string,
+	glaze: string?,
+	endsAt: number,
+	duration: number,
+	filled: { boolean },
+	count: number,
+	frost: { number },
+	equipment: string?,
+	selected: boolean?,
+	stocked: boolean?,
+	mixProgress: number?,
 }
-type Ticket = {frame: Frame,title: TextLabel,stage: TextLabel,meter: Frame,fill: Frame,icon: Frame,mark: TextLabel,select: TextButton,outline: UIStroke,stock: TextLabel}
-local orders: {Order} = {}
-local tickets: {Ticket} = {}
-local palette = {
-	Cookie=Color3.fromRGB(200,133,69),
-	Cupcake=Color3.fromRGB(195,103,139),
-	Donut=Color3.fromRGB(172,120,153),
+type OrderTicket = {
+	frame: Frame,
+	productNameLabel: TextLabel,
+	statusLabel: TextLabel,
+	cookMeter: Frame,
+	cookFill: Frame,
+	productIcons: { [string]: Frame },
+	donutIcing: Frame,
+	selectionCheck: Frame,
+	selectionOutline: UIStroke,
+	selectButton: TextButton,
+	recipeButton: TextButton,
+	scale: UIScale,
 }
-local marks = {Cookie="●",Cupcake="▲",Donut="○"}
-local size = Vector2.new(215,72)
+local ordersBySlot: { [number]: OrderSnapshot } = {}
+local waitingSlots: { boolean } = { false, false }
+local orderTickets: { OrderTicket } = {}
+local teal = Color3.fromRGB(34, 106, 91)
+local paper = Color3.fromRGB(255, 249, 235)
+local blush = Color3.fromRGB(255, 218, 221)
+local ticketWidth, waitingWidth, ticketHeight = 304, 246, 66
 
-for i=1,2 do
-	local card=panel("Ticket" .. i,gui,UDim2.fromOffset(size.X,size.Y),cream)
-	card.AnchorPoint=Vector2.new(.5,0)
-	local icon=panel("Food",card,UDim2.fromOffset(31,31),pink)
-	icon.Position=UDim2.fromOffset(11,14)
-	local mark=label("Kind",icon,UDim2.fromScale(1,1),UDim2.fromOffset(0,-1),cream,21)
-	for j, point in {Vector2.new(8,9),Vector2.new(17,7),Vector2.new(11,17),Vector2.new(21,19)} do
-		local chip=panel("Chip" .. j,icon,UDim2.fromOffset(4,4),shade)
-		chip.Position=UDim2.fromOffset(point.X,point.Y)
+-- Small illustrations made of solid shapes keep the HUD independent of external assets.
+local function addDetail(
+	parent: GuiObject,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	color: Color3,
+	radius: number
+): Frame
+	local piece = Instance.new("Frame")
+	piece.Name = "Detail"
+	piece.Position = UDim2.fromOffset(x, y)
+	piece.Size = UDim2.fromOffset(w, h)
+	piece.BackgroundColor3 = color
+	piece.BorderSizePixel = 0
+	piece.Parent = parent
+	addCorners(piece, radius)
+	return piece
+end
+
+local function createTicketArt(ticketFrame: Frame)
+	local productIcons: { [string]: Frame } = {}
+	local function createIconPlate(name: string, color: Color3): Frame
+		local disc = addDetail(ticketFrame, 10, 12, 42, 42, color, 21)
+		disc.Name = name
+		disc.Visible = false
+		productIcons[name] = disc
+		return disc
 	end
-	local title=label("Recipe",card,UDim2.new(1,-53,0,20),UDim2.fromOffset(49,8),berry,14)
-	title.TextXAlignment=Enum.TextXAlignment.Left
-	title.TextTruncate=Enum.TextTruncate.AtEnd
-	local stage=label("Stage",card,UDim2.new(1,-53,0,20),UDim2.fromOffset(49,27),shade,12)
-	stage.Font=Enum.Font.GothamMedium
-	stage.TextXAlignment=Enum.TextXAlignment.Left
-	stage.TextTruncate=Enum.TextTruncate.AtEnd
-	local meter=panel("BakeMeter",card,UDim2.new(1,-60,0,4),pink)
-	meter.Position=UDim2.fromOffset(49,62)
-	local fill=panel("Fill",meter,UDim2.fromScale(0,1),berry)
-	local stock=label("Ingredients",card,UDim2.new(1,-58,0,15),UDim2.fromOffset(49,45),Color3.fromRGB(50,101,71),11)
-	stock.Text="✓ Ingredients ready"
-	stock.TextXAlignment=Enum.TextXAlignment.Left
-	local outline=Instance.new("UIStroke")
-	outline.Color=Color3.fromRGB(112,63,80)
-	outline.Thickness=2
-	outline.Transparency=.24
-	outline.Parent=card
-	local ticketAction=button("SelectOrder",card,UDim2.fromScale(1,1),cream,berry)
-	ticketAction.Text=""
-	ticketAction.AutoButtonColor=false
-	ticketAction.BackgroundTransparency=1
-	ticketAction.ZIndex=3
-	ticketAction.Activated:Connect(function()
-		local order=orders[i]
-		if order and order.phase~="Offer" and order.phase~="Paid" then remote:FireServer(order.id,"Select") end
+	local gold = Color3.fromRGB(250, 190, 99)
+	local crust = Color3.fromRGB(184, 99, 48)
+	local chocolate = Color3.fromRGB(104, 52, 37)
+	local icingPink = Color3.fromRGB(239, 103, 143)
+	local cookieIcon = createIconPlate("Cookie", Color3.fromRGB(255, 230, 187))
+	addDetail(cookieIcon, 4, 5, 34, 34, crust, 17)
+	addDetail(cookieIcon, 5, 4, 32, 31, gold, 16)
+	for _, chipPosition in
+		{
+			Vector2.new(11, 12),
+			Vector2.new(23, 8),
+			Vector2.new(18, 20),
+			Vector2.new(28, 18),
+			Vector2.new(10, 25),
+			Vector2.new(24, 28),
+		}
+	do
+		addDetail(cookieIcon, chipPosition.X, chipPosition.Y, 5, 5, chocolate, 2).Rotation = chipPosition.X * 3
+	end
+	local cupcakeIcon = createIconPlate("Cupcake", blush)
+	addDetail(cupcakeIcon, 10, 20, 23, 17, berry, 5)
+	for x = 13, 28, 5 do
+		addDetail(cupcakeIcon, x, 24, 2, 10, pink, 1)
+	end
+	addDetail(cupcakeIcon, 6, 17, 31, 9, crust, 5)
+	addDetail(cupcakeIcon, 6, 14, 31, 9, icingPink, 5)
+	addDetail(cupcakeIcon, 9, 9, 25, 9, pink, 5)
+	addDetail(cupcakeIcon, 14, 5, 15, 8, paper, 5)
+	addDetail(cupcakeIcon, 19, 2, 6, 6, berry, 3)
+	local donutIcon = createIconPlate("Donut", Color3.fromRGB(253, 226, 203))
+	addDetail(donutIcon, 4, 5, 34, 34, crust, 17)
+	addDetail(donutIcon, 4, 3, 34, 33, gold, 17)
+	local donutIcing = addDetail(donutIcon, 5, 3, 32, 30, icingPink, 16)
+	for i = 1, 8 do
+		local sprinkleAngle = i * math.pi / 4
+		addDetail(
+			donutIcing,
+			14 + 11 * math.cos(sprinkleAngle),
+			14 + 10 * math.sin(sprinkleAngle),
+			4,
+			2,
+			if i % 2 == 0 then mint else gold,
+			1
+		).Rotation = i
+			* 65
+	end
+	addDetail(donutIcon, 15, 13, 12, 12, crust, 6)
+	addDetail(donutIcon, 16, 16, 10, 9, donutIcon.BackgroundColor3, 5)
+	local bellIcon = createIconPlate("Waiting", Color3.fromRGB(255, 229, 189))
+	addDetail(bellIcon, 18, 6, 6, 6, berry, 3)
+	addDetail(bellIcon, 8, 10, 26, 22, crust, 13)
+	addDetail(bellIcon, 8, 10, 25, 20, gold, 12)
+	addDetail(bellIcon, 13, 14, 4, 8, paper, 2).Rotation = 28
+	addDetail(bellIcon, 5, 27, 32, 4, berry, 2)
+	addDetail(bellIcon, 9, 32, 24, 2, crust, 1)
+	local selectionCheck = addDetail(ticketFrame, 35, 38, 20, 20, teal, 10)
+	selectionCheck.Name = "Selected"
+	addDetail(selectionCheck, 4, 10, 7, 3, paper, 2).Rotation = 44
+	addDetail(selectionCheck, 8, 8, 10, 3, paper, 2).Rotation = -48
+	return productIcons, donutIcing, selectionCheck
+end
+
+for counterSlot = 1, 2 do
+	local ticketFrame =
+		createPanel("Ticket" .. counterSlot, orderHUD, UDim2.fromOffset(ticketWidth, ticketHeight), paper)
+	ticketFrame.AnchorPoint = Vector2.new(0.5, 0)
+	local ticketScale = Instance.new("UIScale")
+	ticketScale.Parent = ticketFrame
+	local productIcons, donutIcing, selectionCheck = createTicketArt(ticketFrame)
+	local productNameLabel =
+		createLabel("Recipe", ticketFrame, UDim2.fromOffset(178, 23), UDim2.fromOffset(61, 6), berry, 18)
+	productNameLabel.Font = Enum.Font.FredokaOne
+	productNameLabel.TextXAlignment = Enum.TextXAlignment.Left
+	productNameLabel.TextScaled = true
+	local titleSizeLimit = Instance.new("UITextSizeConstraint")
+	titleSizeLimit.MaxTextSize = 19
+	titleSizeLimit.Parent = productNameLabel
+	local statusLabel =
+		createLabel("Stage", ticketFrame, UDim2.fromOffset(176, 32), UDim2.fromOffset(61, 26), shade, 14)
+	statusLabel.Font = Enum.Font.GothamMedium
+	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	statusLabel.TextYAlignment = Enum.TextYAlignment.Center
+	statusLabel.TextWrapped = true
+	local cookMeter = createPanel("CookMeter", ticketFrame, UDim2.fromOffset(169, 5), blush)
+	cookMeter.Position = UDim2.fromOffset(61, 50)
+	local cookFill = createPanel("Fill", cookMeter, UDim2.fromScale(0, 1), teal)
+	local selectionOutline = Instance.new("UIStroke")
+	selectionOutline.Parent = ticketFrame
+	local selectButton = createButton("SelectOrder", ticketFrame, UDim2.new(1, -60, 1, 0), paper, berry)
+	selectButton.Text = ""
+	selectButton.AutoButtonColor = false
+	selectButton.BackgroundTransparency = 1
+	selectButton.Activated:Connect(function()
+		local order = ordersBySlot[counterSlot]
+		if order and order.phase ~= "Paid" then
+			bakeryActionRemote:FireServer(order.id, "Select")
+		end
 	end)
-	tickets[i]={frame=card,title=title,stage=stage,meter=meter,fill=fill,icon=icon,mark=mark,
-		select=ticketAction,outline=outline,stock=stock}
+
+	local recipeButton = createButton("ViewRecipe", ticketFrame, UDim2.fromOffset(60, ticketHeight), blush, berry)
+	recipeButton.Position = UDim2.new(1, -60, 0, 0)
+	recipeButton.Text = ""
+	recipeButton.AutoButtonColor = false
+	addDetail(recipeButton, 0, 0, 13, ticketHeight, blush, 0)
+	for y = 6, 59, 8 do
+		addDetail(recipeButton, 0, y, 2, 4, Color3.fromRGB(206, 137, 144), 1)
+	end
+	for _, x in { 18, 31 } do
+		local bookPage = addDetail(recipeButton, x, 14, 12, 17, berry, 3)
+		bookPage.Rotation = if x == 18 then 6 else -6
+		addDetail(bookPage, 2, 2, 8, 12, paper, 1)
+		addDetail(bookPage, 4, 5, 5, 1, berry, 0)
+		addDetail(bookPage, 4, 8, 5, 1, berry, 0)
+	end
+	createLabel("Caption", recipeButton, UDim2.fromOffset(60, 20), UDim2.fromOffset(1, 34), berry, 13).Text = "Recipe"
+	recipeButton.Activated:Connect(function()
+		local order = ordersBySlot[counterSlot]
+		if order then
+			recipeCard.open(order.id, order.recipe, order.flavor)
+		end
+	end)
+	orderTickets[counterSlot] = {
+		frame = ticketFrame,
+		productNameLabel = productNameLabel,
+		statusLabel = statusLabel,
+		cookMeter = cookMeter,
+		cookFill = cookFill,
+		productIcons = productIcons,
+		donutIcing = donutIcing,
+		selectionCheck = selectionCheck,
+		selectButton = selectButton,
+		selectionOutline = selectionOutline,
+		recipeButton = recipeButton,
+		scale = ticketScale,
+	}
 end
 
-local walletBox=panel("Balance",gui,UDim2.fromOffset(90,32),berry)
-walletBox.AnchorPoint=Vector2.new(1,0)
-walletBox.Position=UDim2.new(1,-10,0,7)
-local wallet=label("Coins",walletBox,UDim2.fromScale(1,1),UDim2.fromOffset(0,0),cream,13)
-local receipt=panel("Receipt",gui,UDim2.fromOffset(240,32),mint)
-receipt.AnchorPoint=Vector2.new(.5,0)
-receipt.Position=UDim2.new(.5,0,0,81)
-receipt.Visible=false
-local paid=label("Paid",receipt,UDim2.fromScale(1,1),UDim2.fromOffset(0,0),shade,14)
-local receipts=0
+local balancePanel = createPanel("Balance", orderHUD, UDim2.fromOffset(90, 32), berry)
+balancePanel.AnchorPoint = Vector2.new(1, 0)
+balancePanel.Position = UDim2.new(1, -10, 0, 7)
+local coinLabel = createLabel("Coins", balancePanel, UDim2.fromScale(1, 1), UDim2.fromOffset(0, 0), cream, 13)
+local notificationPanel = createPanel("Receipt", orderHUD, UDim2.fromOffset(240, 32), mint)
+notificationPanel.AnchorPoint = Vector2.new(0.5, 0)
+notificationPanel.Position = UDim2.new(0.5, 0, 0, 81)
+notificationPanel.Visible = false
+local notificationLabel =
+	createLabel("Paid", notificationPanel, UDim2.fromScale(1, 1), UDim2.fromOffset(0, 0), shade, 14)
+local notificationRevision = 0
 
-local control=panel("Station",gui,UDim2.fromOffset(324,90),cream)
-control.AnchorPoint=Vector2.new(.5,1)
-control.Position=UDim2.new(.5,0,1,-11)
-control.Visible=false
-local warningColor=Color3.fromRGB(255,224,181)
-local warningStroke=Instance.new("UIStroke")
-warningStroke.Color=Color3.fromRGB(161,81,43)
-warningStroke.Transparency=.12
-warningStroke.Enabled=false
-warningStroke.Parent=control
-local hint=label("Hint",control,UDim2.new(1,-16,0,27),UDim2.fromOffset(8,3),berry,14)
-local status=label("Status",control,UDim2.fromOffset(210,37),UDim2.fromOffset(8,36),shade,14)
-local exitButton=button("Step away",control,UDim2.fromOffset(88,39),pink,shade)
-exitButton.TextSize=13
-exitButton.Position=UDim2.fromOffset(227,37)
-local holdMeter=panel("HoldMeter",control,UDim2.fromOffset(205,4),pink)
-holdMeter.Position=UDim2.fromOffset(11,79)
-local holdFill=panel("Fill",holdMeter,UDim2.fromScale(0,1),berry)
+local stationPanel = createPanel("Station", orderHUD, UDim2.fromOffset(324, 90), cream)
+stationPanel.AnchorPoint = Vector2.new(0.5, 1)
+stationPanel.Position = UDim2.new(0.5, 0, 1, -11)
+stationPanel.Visible = false
+local warningColor = Color3.fromRGB(255, 224, 181)
+local warningStroke = Instance.new("UIStroke")
+warningStroke.Color = Color3.fromRGB(161, 81, 43)
+warningStroke.Transparency = 0.12
+warningStroke.Enabled = false
+warningStroke.Parent = stationPanel
+local stationHintLabel = createLabel("Hint", stationPanel, UDim2.new(1, -16, 0, 27), UDim2.fromOffset(8, 3), berry, 14)
+local stationStatusLabel =
+	createLabel("Status", stationPanel, UDim2.fromOffset(210, 37), UDim2.fromOffset(8, 36), shade, 14)
+local leaveStationButton = createButton("Step away", stationPanel, UDim2.fromOffset(88, 39), pink, shade)
+leaveStationButton.TextSize = 13
+leaveStationButton.Position = UDim2.fromOffset(227, 37)
+local holdProgressBar = createPanel("HoldMeter", stationPanel, UDim2.fromOffset(205, 4), pink)
+holdProgressBar.Position = UDim2.fromOffset(11, 79)
+local holdProgressFill = createPanel("Fill", holdProgressBar, UDim2.fromScale(0, 1), berry)
 
-local wells: {TextButton} = {}
-for i=1,3 do
-	local target=button("Well" .. i,targetsGui,UDim2.fromOffset(51,50),cream,berry)
-	target.Text=""
-	target.BackgroundTransparency=1
-	target.AutoButtonColor=false
-	target.AnchorPoint=Vector2.new(.5,.5)
-	wells[i]=target
+local wellButtons: { TextButton } = {}
+for wellIndex = 1, 3 do
+	local wellButton = createButton("Well" .. wellIndex, stationTargetsGui, UDim2.fromOffset(51, 50), cream, berry)
+	wellButton.Text = ""
+	wellButton.BackgroundTransparency = 1
+	wellButton.AutoButtonColor = false
+	wellButton.AnchorPoint = Vector2.new(0.5, 0.5)
+	wellButtons[wellIndex] = wellButton
 end
 
-local chipTarget=button("ChipDispenser",targetsGui,UDim2.fromOffset(84,80),cream,berry)
-chipTarget.Text=""
-chipTarget.BackgroundTransparency=1
-chipTarget.AutoButtonColor=false
-chipTarget.AnchorPoint=Vector2.new(.5,.5)
-local chipLever=chipTarget:Clone()
-chipLever.Name="ChipLever"
-chipLever.Size=UDim2.fromOffset(48,46)
-chipLever.ZIndex=chipTarget.ZIndex+1
-chipLever.Parent=targetsGui
-local mixerTarget=button("Mixer",targetsGui,UDim2.fromOffset(115,112),cream,berry)
-mixerTarget.Text=""
-mixerTarget.BackgroundTransparency=1
-mixerTarget.AutoButtonColor=false
-mixerTarget.AnchorPoint=Vector2.new(.5,.5)
-local swapLabel=label("SwapHint",targetsGui,UDim2.fromOffset(116,21),UDim2.fromOffset(0,0),berry,12)
-swapLabel.AnchorPoint=Vector2.new(.5,.5)
-swapLabel.BackgroundColor3=cream
-swapLabel.BackgroundTransparency=.07
-corners(swapLabel,7)
-swapLabel.Visible=false
+local chipDispenserButton = createButton("ChipDispenser", stationTargetsGui, UDim2.fromOffset(84, 80), cream, berry)
+chipDispenserButton.Text = ""
+chipDispenserButton.BackgroundTransparency = 1
+chipDispenserButton.AutoButtonColor = false
+chipDispenserButton.AnchorPoint = Vector2.new(0.5, 0.5)
+local chipLeverButton = chipDispenserButton:Clone()
+chipLeverButton.Name = "ChipLever"
+chipLeverButton.Size = UDim2.fromOffset(48, 46)
+chipLeverButton.ZIndex = chipDispenserButton.ZIndex + 1
+chipLeverButton.Parent = stationTargetsGui
+local mixerSwitchButton = createButton("Mixer", stationTargetsGui, UDim2.fromOffset(115, 112), cream, berry)
+mixerSwitchButton.Text = ""
+mixerSwitchButton.BackgroundTransparency = 1
+mixerSwitchButton.AutoButtonColor = false
+mixerSwitchButton.AnchorPoint = Vector2.new(0.5, 0.5)
+local swapTrayLabel =
+	createLabel("SwapHint", stationTargetsGui, UDim2.fromOffset(116, 21), UDim2.fromOffset(0, 0), berry, 12)
+swapTrayLabel.AnchorPoint = Vector2.new(0.5, 0.5)
+swapTrayLabel.BackgroundColor3 = cream
+swapTrayLabel.BackgroundTransparency = 0.07
+addCorners(swapTrayLabel, 7)
+swapTrayLabel.Visible = false
 
-local function ovenView(layout: CFrame)
-	return {target=layout:PointToWorldSpace(Vector3.new(4.8,3,-9.7)),point=layout*CFrame.lookAt(Vector3.new(5.65,4.08,-6.25),Vector3.new(4.8,2.16,-11.8)),fov=54}
-end
-local ovenExits: {[string]: Vector3}={Oven1=Vector3.zAxis,Oven2=Config.secondOvenTransform:VectorToWorldSpace(Vector3.zAxis)}
-local mainOvenView=ovenView(CFrame.identity)
-local secondOvenView=ovenView(Config.secondOvenTransform)
-local stations = {
-	Prep={target=Vector3.new(-4.1,3.5,-11.6), point=CFrame.lookAt(Vector3.new(-4.95,8.35,-8.15),Vector3.new(-4.95,3.47,-13.3)),fov=53},
-	PrepMix={target=Vector3.new(-4.1,3.5,-11.6),point=CFrame.lookAt(Vector3.new(-7.3,8.1,-7.1),Vector3.new(-7.3,3.95,-13.33)),fov=53},
-	Finish={target=Vector3.new(17.35,3.48,-11.55),point=CFrame.lookAt(Vector3.new(16.75,8.75,-7.85),Vector3.new(16.75,3.48,-13.17)),fov=53},
-	Oven1=mainOvenView, Watch1=mainOvenView,
-	Oven2=secondOvenView, Watch2=secondOvenView,
+type StationView = { target: Vector3, point: CFrame, fov: number, exit: Vector3?, handoffHeight: number? }
+local stationViews: { [string]: StationView } = {
+	Prep = {
+		target = Vector3.new(-4.1, 3.5, -11.6),
+		point = CFrame.lookAt(Vector3.new(-4.95, 8.35, -8.15), Vector3.new(-4.95, 3.47, -13.3)),
+		fov = 53,
+	},
+	PrepMix = {
+		target = Vector3.new(-4.1, 3.5, -11.6),
+		point = CFrame.lookAt(Vector3.new(-7.3, 8.1, -7.1), Vector3.new(-7.3, 3.95, -13.33)),
+		fov = 53,
+	},
+	Finish = {
+		target = Vector3.new(17.35, 3.48, -11.55),
+		point = CFrame.lookAt(Vector3.new(16.75, 8.75, -7.85), Vector3.new(16.75, 3.48, -13.17)),
+		fov = 53,
+	},
 }
-local currentId: number?=nil
-local station: string?=nil
-local removalPan: BasePart?=nil
-local originalCFrame: CFrame?=nil
-local originalFocus: CFrame?=nil
-local originalFov=70
-local promptsWereEnabled=true
-local hidden: {[BasePart]: number}={}
-local cameraTween: Tween?=nil
-local focusRevision=0
-local mixInput: InputObject?=nil
-local needsHold=false
-local pipeInput: InputObject?=nil
-local pipeIndex: number?=nil
-local glazeMismatch=false
+local focusedOrderId: number? = nil
+local activeStationKey: string? = nil
+local unloadingPan: BasePart? = nil
+local originalCameraFrame: CFrame? = nil
+local originalFocus: CFrame? = nil
+local originalFov = 70
+local promptsWereEnabled = true
+local hiddenParts: { [BasePart]: number } = {}
+local stationCameraTween: Tween? = nil
+local focusRevision = 0
+local mixerInput: InputObject? = nil
+local requiresMixerHold = false
+local pipingInput: InputObject? = nil
+local pipingWellIndex: number? = nil
+local glazeMismatch = false
 
-local function find(id: number?): Order?
-	for _,order in orders do if order.id==id then return order end end
+local function findOrder(orderId: number?): OrderSnapshot?
+	for _, order in ordersBySlot do
+		if order.id == orderId then
+			return order
+		end
+	end
 	return nil
 end
 
-local function send(action: string,value: any?)
-	if currentId then remote:FireServer(currentId,action,value) end
-end
-
-local function cancelHold()
-	if mixInput then send("MixStop") end
-	mixInput=nil
-end
-
-local function stopPipe()
-	if pipeIndex then send("PipeStop") end
-	pipeIndex=nil
-	pipeInput=nil
-end
-
-local function close(carriedFromOven: boolean?)
-	if not station then return end
-	local exit=if carriedFromOven then ovenExits[station] else nil
-	local view=stations[station]
-	cancelHold()
-	stopPipe()
-	focusRevision+=1
-	station=nil
-	removalPan=nil
-	currentId=nil
-	control.Visible=false
-	control.BackgroundColor3=cream
-	warningStroke.Enabled=false
-	targetsGui.Enabled=false
-	ProximityPromptService.Enabled=promptsWereEnabled
-	for part,opacity in hidden do if part.Parent then part.LocalTransparencyModifier=opacity end end
-	table.clear(hidden)
-	if cameraTween then cameraTween:Cancel(); cameraTween=nil end
-	local camera=workspace.CurrentCamera
-	if camera then
-		camera.FieldOfView=originalFov
-		local character=player.Character
-		local root=character and character:FindFirstChild("HumanoidRootPart")
-		local tight=exit and root and root:IsA("BasePart") and view
-			and (root.Position-view.target):Dot(exit)<1.35
-		if tight and root and root:IsA("BasePart") and exit then
-			local subject=root.Position+Vector3.new(0,.85,0)
-			local side=exit:Cross(Vector3.yAxis)
-			camera.CFrame=CFrame.lookAt(subject+exit*6.5+side*1.6+Vector3.new(0,2.5,0),subject)
-			camera.Focus=CFrame.new(subject)
-		else
-			if originalCFrame then camera.CFrame=originalCFrame end
-			if originalFocus then camera.Focus=originalFocus end
-		end
-		camera.CameraType=Enum.CameraType.Custom
+local function sendOrderAction(action: string, actionValue: any?)
+	if focusedOrderId then
+		bakeryActionRemote:FireServer(focusedOrderId, action, actionValue)
 	end
 end
-exitButton.Activated:Connect(function() close() end)
-player.CharacterRemoving:Connect(function() close() end)
 
-for i,well in wells do
-	well.Activated:Connect(function()
-		if station=="Prep" then send("Well",i) end
+local function stopMixerHold()
+	if mixerInput then
+		sendOrderAction("MixStop")
+	end
+	mixerInput = nil
+end
+
+local function stopPiping()
+	if pipingWellIndex then
+		sendOrderAction("PipeStop")
+	end
+	pipingWellIndex = nil
+	pipingInput = nil
+end
+
+local function closeStation(carriedFromStation: boolean?)
+	if not activeStationKey then
+		return
+	end
+	local view = stationViews[activeStationKey]
+	local exitDirection = if carriedFromStation then view.exit else nil
+	stopMixerHold()
+	stopPiping()
+	focusRevision += 1
+	activeStationKey = nil
+	unloadingPan = nil
+	focusedOrderId = nil
+	stationPanel.Visible = false
+	stationPanel.BackgroundColor3 = cream
+	warningStroke.Enabled = false
+	stationTargetsGui.Enabled = false
+	ProximityPromptService.Enabled = promptsWereEnabled
+	for part, opacity in hiddenParts do
+		if part.Parent then
+			part.LocalTransparencyModifier = opacity
+		end
+	end
+	table.clear(hiddenParts)
+	if stationCameraTween then
+		stationCameraTween:Cancel()
+		stationCameraTween = nil
+	end
+	local camera = workspace.CurrentCamera
+	if camera then
+		camera.FieldOfView = originalFov
+		local character = player.Character
+		local characterRoot = character and character:FindFirstChild("HumanoidRootPart")
+		local nearStation = exitDirection
+			and characterRoot
+			and characterRoot:IsA("BasePart")
+			and view
+			and (characterRoot.Position - view.target):Dot(exitDirection) < 1.35
+		if nearStation and characterRoot and characterRoot:IsA("BasePart") and exitDirection then
+			local cameraSubjectPosition = characterRoot.Position + Vector3.new(0, 0.85, 0)
+			local sideDirection = exitDirection:Cross(Vector3.yAxis)
+			camera.CFrame = CFrame.lookAt(
+				cameraSubjectPosition + exitDirection * 6.5 + sideDirection * 1.6 + Vector3.new(0, 2.5, 0),
+				cameraSubjectPosition
+			)
+			camera.Focus = CFrame.new(cameraSubjectPosition)
+		else
+			if originalCameraFrame then
+				camera.CFrame = originalCameraFrame
+			end
+			if originalFocus then
+				camera.Focus = originalFocus
+			end
+		end
+		camera.CameraType = Enum.CameraType.Custom
+	end
+end
+player.CharacterRemoving:Connect(recipeCard.dismiss)
+leaveStationButton.Activated:Connect(function()
+	closeStation()
+end)
+player.CharacterRemoving:Connect(function()
+	closeStation()
+end)
+
+for wellIndex, wellButton in wellButtons do
+	wellButton.Activated:Connect(function()
+		if activeStationKey == "Prep" then
+			sendOrderAction("Well", wellIndex)
+		end
 	end)
-	well.InputBegan:Connect(function(input)
-		local order=find(currentId)
-		if station~="Finish" or not order or order.step~="Pipe" or order.phase~="Finish"
-			or order.frost[i]>=1 or pipeInput then return end
-		if input.UserInputType~=Enum.UserInputType.MouseButton1 and input.UserInputType~=Enum.UserInputType.Touch then return end
-		pipeInput=input
-		pipeIndex=i
-		send("PipeStart",i)
+	wellButton.InputBegan:Connect(function(input)
+		local order = findOrder(focusedOrderId)
+		if
+			activeStationKey ~= "Finish"
+			or not order
+			or order.step ~= "Pipe"
+			or order.phase ~= "Finish"
+			or order.frost[wellIndex] >= 1
+			or pipingInput
+		then
+			return
+		end
+		if
+			input.UserInputType ~= Enum.UserInputType.MouseButton1
+			and input.UserInputType ~= Enum.UserInputType.Touch
+		then
+			return
+		end
+		pipingInput = input
+		pipingWellIndex = wellIndex
+		sendOrderAction("PipeStart", wellIndex)
 	end)
-	well.MouseLeave:Connect(function()
-		if pipeIndex==i and pipeInput and pipeInput.UserInputType==Enum.UserInputType.MouseButton1 then stopPipe() end
+	wellButton.MouseLeave:Connect(function()
+		if
+			pipingWellIndex == wellIndex
+			and pipingInput
+			and pipingInput.UserInputType == Enum.UserInputType.MouseButton1
+		then
+			stopPiping()
+		end
 	end)
 end
 UserInputService.InputEnded:Connect(function(input)
-	if input==pipeInput then stopPipe() end
+	if input == pipingInput then
+		stopPiping()
+	end
 end)
 
 -- In the close-up, use the same physical tray surface for mouse or touch.
 -- Studio and touch input can move the pointer and activate it in one frame.
-local trayPress: InputObject?=nil
-local pressedSurface: BasePart?=nil
+local trayPressInput: InputObject? = nil
+local pressedSurface: BasePart? = nil
 local function finishSurfaceAt(input: InputObject): BasePart?
-	local camera=workspace.CurrentCamera
-	local order=find(currentId)
-	if not camera or station~="Finish" or not order
-		or (order.phase~="Finish" and order.phase~="Finished") then return nil end
-	local ray=camera:ScreenPointToRay(input.Position.X,input.Position.Y)
-	local character=player.Character
-	local params=RaycastParams.new()
-	params.FilterType=Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances=if character then {character} else {}
-	local result=workspace:Raycast(ray.Origin,ray.Direction*36,params)
-	local surface=result and result.Instance
-	return if surface and (surface.Name=="WaitingTraySurface" or surface.Name=="PickupSurface") then surface else nil
+	local camera = workspace.CurrentCamera
+	local order = findOrder(focusedOrderId)
+	if
+		not camera
+		or activeStationKey ~= "Finish"
+		or not order
+		or (order.phase ~= "Finish" and order.phase ~= "Finished")
+	then
+		return nil
+	end
+	local ray = camera:ScreenPointToRay(input.Position.X, input.Position.Y)
+	local character = player.Character
+	local raycastParams = RaycastParams.new()
+	raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+	raycastParams.FilterDescendantsInstances = if character then { character } else {}
+	local raycastHit = workspace:Raycast(ray.Origin, ray.Direction * 36, raycastParams)
+	local surface = raycastHit and raycastHit.Instance
+	return if surface and (surface.Name == "WaitingTraySurface" or surface.Name == "PickupSurface")
+		then surface
+		else nil
 end
 
-UserInputService.InputBegan:Connect(function(input,processed)
-	if processed or trayPress then return end
-	if input.UserInputType~=Enum.UserInputType.MouseButton1 and input.UserInputType~=Enum.UserInputType.Touch then return end
-	local surface=finishSurfaceAt(input)
-	if surface then trayPress=input; pressedSurface=surface end
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if recipeCard.orderId() or gameProcessed or trayPressInput then
+		return
+	end
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+	local surface = finishSurfaceAt(input)
+	if surface then
+		trayPressInput = input
+		pressedSurface = surface
+	end
 end)
 UserInputService.InputEnded:Connect(function(input)
-	if input~=trayPress then return end
-	local surface=pressedSurface
-	trayPress=nil
-	pressedSurface=nil
-	if not surface or finishSurfaceAt(input)~=surface then return end
-	remote:FireServer(surface:GetAttribute("OrderId"),if surface.Name=="WaitingTraySurface" then "SwapWaitingTray" else "PickupFinishedTray")
+	if input ~= trayPressInput then
+		return
+	end
+	local surface = pressedSurface
+	trayPressInput = nil
+	pressedSurface = nil
+	if not surface or finishSurfaceAt(input) ~= surface then
+		return
+	end
+	bakeryActionRemote:FireServer(
+		surface:GetAttribute("OrderId"),
+		if surface.Name == "WaitingTraySurface" then "SwapWaitingTray" else "PickupFinishedTray"
+	)
 end)
 
-local glazeTargets: {[string]: TextButton}={}
-local glazeLabels: {[string]: TextLabel}={}
-for _,flavor in {"Strawberry","Vanilla","Cocoa"} do
-	local target=button(flavor.."Bowl",targetsGui,UDim2.fromOffset(57,58),cream,shade)
-	target.Text=""
-	target.BackgroundTransparency=1
-	target.AutoButtonColor=false
-	target.ZIndex=3
-	target.AnchorPoint=Vector2.new(.5,.5)
-	target.Activated:Connect(function() glazeMismatch=false; send("Glaze",flavor) end)
-	glazeTargets[flavor]=target
-	local tag=label(flavor.."Label",targetsGui,UDim2.fromOffset(76,18),UDim2.fromOffset(0,0),if flavor=="Cocoa" then cream else shade,12)
-	tag.Text=flavor
-	tag.ZIndex=4
-	tag.AnchorPoint=Vector2.new(.5,.5)
-	tag.BackgroundColor3=Config.glazes[flavor].color
-	tag.BackgroundTransparency=.05
-	corners(tag,6)
-	glazeLabels[flavor]=tag
+local glazeButtons: { [string]: TextButton } = {}
+local glazeLabels: { [string]: TextLabel } = {}
+for _, flavor in { "Strawberry", "Vanilla", "Cocoa" } do
+	local glazeButton = createButton(flavor .. "Bowl", stationTargetsGui, UDim2.fromOffset(57, 58), cream, shade)
+	glazeButton.Text = ""
+	glazeButton.BackgroundTransparency = 1
+	glazeButton.AutoButtonColor = false
+	glazeButton.ZIndex = 3
+	glazeButton.AnchorPoint = Vector2.new(0.5, 0.5)
+	glazeButton.Activated:Connect(function()
+		glazeMismatch = false
+		sendOrderAction("Glaze", flavor)
+	end)
+	glazeButtons[flavor] = glazeButton
+	local glazeLabel = createLabel(
+		flavor .. "Label",
+		stationTargetsGui,
+		UDim2.fromOffset(76, 18),
+		UDim2.fromOffset(0, 0),
+		if flavor == "Cocoa" then cream else shade,
+		12
+	)
+	glazeLabel.Text = flavor
+	glazeLabel.ZIndex = 4
+	glazeLabel.AnchorPoint = Vector2.new(0.5, 0.5)
+	glazeLabel.BackgroundColor3 = Config.glazes[flavor].color
+	glazeLabel.BackgroundTransparency = 0.05
+	addCorners(glazeLabel, 6)
+	glazeLabels[flavor] = glazeLabel
 end
-local shop=panel("UpgradeShop",gui,UDim2.fromOffset(382,185),cream)
-shop.AnchorPoint=Vector2.new(.5,.5)
-shop.Position=UDim2.fromScale(.5,.49)
-shop.ZIndex=5
-shop.Visible=false
-local shopScale=Instance.new("UIScale")
-shopScale.Parent=shop
-local shopTitle=label("Title",shop,UDim2.fromOffset(245,37),UDim2.fromOffset(15,7),berry,21)
-shopTitle.Text="Bakery upgrades"
-shopTitle.TextXAlignment=Enum.TextXAlignment.Left
-shopTitle.ZIndex=6
-local shopClose=button("Close",shop,UDim2.fromOffset(64,34),pink,shade)
-shopClose.Position=UDim2.new(1,-76,0,11)
-shopClose.TextSize=13
-shopClose.ZIndex=6
+local upgradeShop = createPanel("UpgradeShop", orderHUD, UDim2.fromOffset(382, 185), cream)
+upgradeShop.AnchorPoint = Vector2.new(0.5, 0.5)
+upgradeShop.Position = UDim2.fromScale(0.5, 0.49)
+upgradeShop.ZIndex = 5
+upgradeShop.Visible = false
+local shopScale = Instance.new("UIScale")
+shopScale.Parent = upgradeShop
+local shopTitleLabel = createLabel("Title", upgradeShop, UDim2.fromOffset(245, 37), UDim2.fromOffset(15, 7), berry, 21)
+shopTitleLabel.Text = "Bakery upgrades"
+shopTitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+shopTitleLabel.ZIndex = 6
+local closeShopButton = createButton("Close", upgradeShop, UDim2.fromOffset(64, 34), pink, shade)
+closeShopButton.Position = UDim2.new(1, -76, 0, 11)
+closeShopButton.TextSize = 13
+closeShopButton.ZIndex = 6
 local function closeShop()
-	if not shop.Visible then return end
-	shop.Visible=false
-	ProximityPromptService.Enabled=true
+	if not upgradeShop.Visible then
+		return
+	end
+	upgradeShop.Visible = false
+	ProximityPromptService.Enabled = true
 end
-shopClose.Activated:Connect(closeShop)
+closeShopButton.Activated:Connect(closeShop)
 player.CharacterRemoving:Connect(closeShop)
-local upgradeButtons: {[string]: TextButton}={}
-for i,upgrade in Config.upgrades do
-	local row=panel(upgrade.id,shop,UDim2.new(1,-22,0,58),Color3.fromRGB(250,228,208))
-	row.Position=UDim2.fromOffset(11,48+(i-1)*63)
-	row.ZIndex=6
-	local name=label("Name",row,UDim2.fromOffset(215,21),UDim2.fromOffset(11,6),berry,15)
-	name.Text=upgrade.name;name.TextXAlignment=Enum.TextXAlignment.Left;name.ZIndex=7
-	local detail=label("Detail",row,UDim2.fromOffset(225,21),UDim2.fromOffset(11,28),shade,11)
-	detail.Text=upgrade.detail;detail.TextXAlignment=Enum.TextXAlignment.Left;detail.ZIndex=7
-	local buy=button("Buy",row,UDim2.fromOffset(106,35),berry,cream)
-	buy.Position=UDim2.new(1,-116,0,11)
-	buy.TextSize=12;buy.ZIndex=7
-	buy.Activated:Connect(function() remote:FireServer(0,"Buy",upgrade.id) end)
-	upgradeButtons[upgrade.id]=buy
+local upgradeButtons: { [string]: TextButton } = {}
+for i, upgrade in Config.upgrades do
+	local upgradeRow = createPanel(upgrade.id, upgradeShop, UDim2.new(1, -22, 0, 58), Color3.fromRGB(250, 228, 208))
+	upgradeRow.Position = UDim2.fromOffset(11, 48 + (i - 1) * 63)
+	upgradeRow.ZIndex = 6
+	local upgradeNameLabel =
+		createLabel("Name", upgradeRow, UDim2.fromOffset(215, 21), UDim2.fromOffset(11, 6), berry, 15)
+	upgradeNameLabel.Text = upgrade.name
+	upgradeNameLabel.TextXAlignment = Enum.TextXAlignment.Left
+	upgradeNameLabel.ZIndex = 7
+	local upgradeDetailLabel =
+		createLabel("Detail", upgradeRow, UDim2.fromOffset(225, 21), UDim2.fromOffset(11, 28), shade, 11)
+	upgradeDetailLabel.Text = upgrade.detail
+	upgradeDetailLabel.TextXAlignment = Enum.TextXAlignment.Left
+	upgradeDetailLabel.ZIndex = 7
+	local buyButton = createButton("Buy", upgradeRow, UDim2.fromOffset(106, 35), berry, cream)
+	buyButton.Position = UDim2.new(1, -116, 0, 11)
+	buyButton.TextSize = 12
+	buyButton.ZIndex = 7
+	buyButton.Activated:Connect(function()
+		bakeryActionRemote:FireServer(0, "Buy", upgrade.id)
+	end)
+	upgradeButtons[upgrade.id] = buyButton
 end
 
-local owned: {[string]: boolean}={}
+local ownedUpgrades: { [string]: boolean } = {}
 local function refreshShop()
-	local encoded=player:GetAttribute("BakeryUpgrades")
-	if typeof(encoded)=="string" then owned=HttpService:JSONDecode(encoded) end
-	local coins=player:GetAttribute("BakeryCoins") :: number? or 0
-	shopScale.Scale=math.min(1, math.max(.65,(gui.AbsoluteSize.X-18)/382),math.max(.65,(gui.AbsoluteSize.Y-10)/185))
-	for _,upgrade in Config.upgrades do
-		local installed=owned[upgrade.id]==true
-		local canBuy=not installed and coins>=upgrade.cost
-		local buy=upgradeButtons[upgrade.id]
-		buy.Text=if installed then "Installed" else tostring(upgrade.cost).." coins"
-		buy.BackgroundColor3=if installed then mint elseif canBuy then berry else pink
-		buy.TextColor3=if canBuy then cream else shade
-		buy.Interactable=canBuy
+	local encodedUpgrades = player:GetAttribute("BakeryUpgrades")
+	if typeof(encodedUpgrades) == "string" then
+		ownedUpgrades = HttpService:JSONDecode(encodedUpgrades)
+	end
+	local coins = player:GetAttribute("BakeryCoins") :: number? or 0
+	shopScale.Scale = math.min(
+		1,
+		math.max(0.65, (orderHUD.AbsoluteSize.X - 18) / 382),
+		math.max(0.65, (orderHUD.AbsoluteSize.Y - 10) / 185)
+	)
+	for _, upgrade in Config.upgrades do
+		local isInstalled = ownedUpgrades[upgrade.id] == true
+		local canBuy = not isInstalled and coins >= upgrade.cost
+		local buyButton = upgradeButtons[upgrade.id]
+		buyButton.Text = if isInstalled then "Installed" else tostring(upgrade.cost) .. " coins"
+		buyButton.BackgroundColor3 = if isInstalled then mint elseif canBuy then berry else pink
+		buyButton.TextColor3 = if canBuy then cream else shade
+		buyButton.Interactable = canBuy
 	end
 end
 
 local function dispenseChips()
-	local order=find(currentId)
-	if order and order.step=="Chips" then send("Chips") end
+	local order = findOrder(focusedOrderId)
+	if order and order.step == "Chips" then
+		sendOrderAction("Chips")
+	end
 end
-chipTarget.Activated:Connect(dispenseChips)
-chipLever.Activated:Connect(dispenseChips)
+chipDispenserButton.Activated:Connect(dispenseChips)
+chipLeverButton.Activated:Connect(dispenseChips)
 
-mixerTarget.InputBegan:Connect(function(input)
-	if not needsHold or mixInput then return end
-	if input.UserInputType~=Enum.UserInputType.MouseButton1 and input.UserInputType~=Enum.UserInputType.Touch then return end
-	mixInput=input
-	send("MixStart")
+mixerSwitchButton.InputBegan:Connect(function(input)
+	if not requiresMixerHold or mixerInput then
+		return
+	end
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+	mixerInput = input
+	sendOrderAction("MixStart")
 end)
-mixerTarget.MouseLeave:Connect(function()
-	if mixInput and mixInput.UserInputType==Enum.UserInputType.MouseButton1 then cancelHold() end
+mixerSwitchButton.MouseLeave:Connect(function()
+	if mixerInput and mixerInput.UserInputType == Enum.UserInputType.MouseButton1 then
+		stopMixerHold()
+	end
 end)
 UserInputService.InputEnded:Connect(function(input)
-	if input==mixInput then cancelHold() end
+	if input == mixerInput then
+		stopMixerHold()
+	end
 end)
 UserInputService.WindowFocusReleased:Connect(function()
-	cancelHold()
-	stopPipe()
+	stopMixerHold()
+	stopPiping()
 end)
 
-local instructions: {[string]: string}={
-	Offer="Take order · Staff side",Accepted="Collect ingredients at the pantry.",Stocked="Go to the prep bench",Prep="At the prep bench",
-	Settling="Tray nearly ready",Raw="Pick up the tray",CarryRaw="Load the oven",Loading="Loading the oven",
-	Baking="Baking",Ready="Pull the baked tray",Unloading="Pulling the tray",CarryBaked="Go to the finish bench",
-	Finish="Finish the pastries",FinishWaiting="Set aside at finish bench",Swapping="Exchanging trays",Dipping="Dipping in glaze",Decorating="Setting the topping",Finished="Pick up finished tray",
-	CarryDone="Serve at the pickup counter",Paid="Order served",Recover="Recover tray from shelf",
+local phaseInstructions: { [string]: string } = {
+	Accepted = "Collect ingredients\nat the pantry",
+	Stocked = "Ingredients ready\nGo to the prep bench",
+	Prep = "At the prep bench",
+	Settling = "Tray nearly ready",
+	Raw = "Pick up the tray",
+	CarryCooked = "Go to the finish bench",
+	Finish = "Finish the pastries",
+	FinishWaiting = "Set aside at finish bench",
+	Swapping = "Exchanging trays",
+	Dipping = "Dipping in glaze",
+	Decorating = "Setting the topping",
+	Finished = "Pick up finished tray",
+	CarryDone = "Serve at the pickup counter",
+	Paid = "Order served",
+	Recover = "Recover tray from shelf",
 }
 
-local function layoutTickets()
-	local width=gui.AbsoluteSize.X
-	local horizontal=width>=550
-	for i,ticket in tickets do
-		ticket.frame.Position=UDim2.new(.5,if horizontal and #orders==2 then (i-1.5)*223 else 0,
-			0,7+(if not horizontal and #orders==2 then (i-1)*77 else 0))
-	end
-	receipt.Position=UDim2.new(.5,0,0,if not horizontal and #orders==2 then 158 else 88)
+local function cookingText(order: OrderSnapshot): CookingText.Presentation
+	return CookingText[Recipes.definitions[order.recipe].cooking.method]
 end
 
-local function refresh()
-	local encoded=player:GetAttribute("BakeryOrders")
-	if typeof(encoded)=="string" then orders=HttpService:JSONDecode(encoded) end
-	local ovenBusy=player:GetAttribute("HasFreeOven")==false
+local function getOrderInstruction(order: OrderSnapshot, equipmentBusy: boolean): string
+	local methodText = cookingText(order)
+	local phase = order.phase
+	if phase == "Raw" and equipmentBusy then
+		return methodText.busy
+	end
+	if phase == "CarryRaw" then
+		return methodText.carry
+	end
+	if phase == "Loading" then
+		return methodText.loading
+	end
+	if phase == "Cooking" then
+		return methodText.name
+	end
+	if phase == "Ready" then
+		return methodText.ready
+	end
+	if phase == "Unloading" then
+		return methodText.unloading
+	end
+	return phaseInstructions[phase] or ""
+end
+
+local function layoutTickets()
+	local hudWidth = orderHUD.AbsoluteSize.X
+	local bothSlotsVisible = (ordersBySlot[1] ~= nil or waitingSlots[1]) and (ordersBySlot[2] ~= nil or waitingSlots[2])
+	local sideBySide = bothSlotsVisible and hudWidth >= 548
+	local stacked = bothSlotsVisible and not sideBySide
+	local leftWidth = if ordersBySlot[1] then ticketWidth else waitingWidth
+	local rightWidth = if ordersBySlot[2] then ticketWidth else waitingWidth
+	local contentWidth = if sideBySide then leftWidth + rightWidth else math.max(leftWidth, rightWidth)
+	local ticketGap = if sideBySide then 10 else 0
+	local balanceReserve = if hudWidth >= contentWidth * 0.85 + ticketGap + 122 then 110 else 0
+	local ticketScale = math.clamp((hudWidth - balanceReserve - ticketGap - 14) / contentWidth, 0.84, 1)
+	local totalWidth = contentWidth * ticketScale + ticketGap
+	local centerShift = if balanceReserve > 0 then math.min(0, (hudWidth - totalWidth) / 2 - balanceReserve) else 0
+	local rowHeight = math.ceil(ticketHeight * ticketScale) + 9
+	for i, ticket in orderTickets do
+		ticket.scale.Scale = ticketScale
+		local offset = if i == 1
+			then -(rightWidth * ticketScale + ticketGap) / 2
+			else (leftWidth * ticketScale + ticketGap) / 2
+		local x = centerShift + (if sideBySide then offset else 0)
+		ticket.frame.Position = UDim2.new(0.5, math.round(x), 0, 8 + (if stacked then (i - 1) * rowHeight else 0))
+	end
+	local belowTickets = 8 + (if stacked then 2 else 1) * rowHeight
+	balancePanel.Position = UDim2.new(1, -10, 0, if balanceReserve > 0 then 8 else belowTickets)
+	notificationPanel.Position =
+		UDim2.new(0.5, 0, 0, belowTickets + (if balanceReserve == 0 and hudWidth < 452 then 37 else 0))
+end
+
+local function refreshOrderHUD()
+	local previousCardOrder = findOrder(recipeCard.orderId())
+	local encodedOrders = player:GetAttribute("BakeryOrders")
+	if typeof(encodedOrders) == "string" then
+		local orderSnapshots: { OrderSnapshot } = HttpService:JSONDecode(encodedOrders)
+		table.clear(ordersBySlot)
+		for _, order in orderSnapshots do
+			ordersBySlot[order.slot] = order
+		end
+	end
+	local encodedWaitingSlots = player:GetAttribute("BakeryWaiting")
+	if typeof(encodedWaitingSlots) == "string" then
+		waitingSlots = HttpService:JSONDecode(encodedWaitingSlots)
+	end
+	if previousCardOrder then
+		local currentCardOrder = findOrder(previousCardOrder.id)
+		if
+			not currentCardOrder
+			or previousCardOrder.recipe ~= currentCardOrder.recipe
+			or previousCardOrder.flavor ~= currentCardOrder.flavor
+		then
+			recipeCard.dismiss()
+		end
+	end
+	local equipmentBusy = player:GetAttribute("HasFreeEquipment") == false
 	refreshShop()
 	layoutTickets()
-	for i,ticket in tickets do
-		local order=orders[i]
-		ticket.frame.Visible=not shop.Visible and (order~=nil or i==1)
-		ticket.title.Text=if order then order.name else Config.name
-		ticket.stage.Text=if not order then "Waiting for a customer" elseif order.phase=="Raw" and ovenBusy then "Tray ready · oven occupied" else instructions[order.phase] or ""
-		local pantryInstruction=order~=nil and order.phase=="Accepted"
-		ticket.stage.TextWrapped=pantryInstruction
-		ticket.stage.Size=UDim2.new(1,-53,0,if pantryInstruction then 32 else 20)
-		ticket.outline.Enabled=order~=nil and order.selected==true
-		ticket.frame.BackgroundColor3=if ticket.outline.Enabled then Color3.fromRGB(255,234,213) else cream
-		ticket.stock.Visible=order~=nil and order.phase=="Stocked"
-		ticket.select.Interactable=order~=nil and order.phase~="Offer" and order.phase~="Paid"
-		ticket.meter.Visible=order~=nil and order.phase=="Baking"
-		ticket.icon.BackgroundColor3=if order and order.recipe then palette[order.recipe] else pink
-		ticket.mark.Text=if order and order.recipe=="Cookie" then "" elseif order and order.recipe then marks[order.recipe] else "·"
-		for _,node in ticket.icon:GetChildren() do
-			if node:IsA("Frame") then node.Visible=order~=nil and order.recipe=="Cookie" end
+	for counterSlot, ticket in orderTickets do
+		local order = ordersBySlot[counterSlot]
+		local customerWaiting = not order and waitingSlots[counterSlot]
+		local showIdleTicket = counterSlot == 1 and not ordersBySlot[2] and not waitingSlots[2]
+		ticket.frame.Visible = not upgradeShop.Visible and (order ~= nil or customerWaiting or showIdleTicket)
+		local iconKey = if order then order.recipe else "Waiting"
+		for name, icon in ticket.productIcons do
+			icon.Visible = name == iconKey
 		end
+		if order and order.recipe == "Donut" then
+			ticket.donutIcing.BackgroundColor3 = if order.flavor == "Cocoa"
+				then Color3.fromRGB(122, 63, 49)
+				elseif order.flavor == "Vanilla" then paper
+				else Color3.fromRGB(239, 103, 143)
+		end
+		ticket.frame.Size = UDim2.fromOffset(if order then ticketWidth else waitingWidth, ticketHeight)
+		ticket.recipeButton.Visible = order ~= nil
+		ticket.productNameLabel.Text = if order
+			then order.name
+			elseif customerWaiting then "Customer waiting"
+			else Config.name
+		ticket.statusLabel.Text = if customerWaiting
+			then "Take order · Staff side"
+			elseif not order then "Waiting for a customer"
+			else getOrderInstruction(order, equipmentBusy)
+		local isSelected = order ~= nil and order.selected == true
+		ticket.selectionCheck.Visible = isSelected
+		ticket.selectionOutline.Color = if isSelected then teal else Color3.fromRGB(212, 149, 147)
+		ticket.selectionOutline.Thickness = if isSelected then 3 else 1
+		ticket.frame.BackgroundColor3 = if isSelected then Color3.fromRGB(235, 251, 237) else paper
+		ticket.selectButton.Interactable = order ~= nil and order.phase ~= "Paid"
+		ticket.cookMeter.Visible = order ~= nil and order.phase == "Cooking"
 	end
-	wallet.Text=tostring(player:GetAttribute("BakeryCoins") or 0) .. " coins"
-	local order=find(currentId)
-	if not station or string.sub(station,1,4)=="Oven" then return end
-	if string.sub(station,1,5)=="Watch" then
-		if not order or order.phase~="Baking" then close(); return end
-		status.Visible=false
-		targetsGui.Enabled=false
-		holdMeter.Visible=false
-		exitButton.Visible=true
-		hint.Text="Watch the oven"
+	coinLabel.Text = tostring(player:GetAttribute("BakeryCoins") or 0) .. " coins"
+	local order = findOrder(focusedOrderId)
+	if not activeStationKey or activeStationKey == "Transfer" then
 		return
 	end
-	if not order or not (order.phase=="Prep" or order.phase=="Settling" or order.phase=="Finish" or order.phase=="Dipping" or order.phase=="Decorating" or order.phase=="Swapping" or order.phase=="Finished") then close(); return end
+	if activeStationKey == "Watch" then
+		if not order or order.phase ~= "Cooking" then
+			closeStation()
+			return
+		end
+		stationStatusLabel.Visible = false
+		stationTargetsGui.Enabled = false
+		holdProgressBar.Visible = false
+		leaveStationButton.Visible = true
+		stationHintLabel.Text = cookingText(order).watching
+		return
+	end
+	if
+		not order
+		or not (
+			order.phase == "Prep"
+			or order.phase == "Settling"
+			or order.phase == "Finish"
+			or order.phase == "Dipping"
+			or order.phase == "Decorating"
+			or order.phase == "Swapping"
+			or order.phase == "Finished"
+		)
+	then
+		closeStation()
+		return
+	end
 
-	local showWarning=order.phase=="Finish" and order.step=="Glaze" and glazeMismatch
-	control.BackgroundColor3=if showWarning then warningColor else cream
-	warningStroke.Enabled=showWarning
-	local interactive=order.phase=="Prep" or order.phase=="Finish"
-	local canWell=interactive and (order.step=="Scoop" or order.step=="Cut")
-	local canFinish=order.step=="Glaze" or order.step=="Pipe"
-	needsHold=interactive and order.step=="Mix"
-	if not needsHold then cancelHold() end
-	holdFill.Size=UDim2.fromScale(order.mixProgress or 0,1)
-	holdMeter.Visible=needsHold
-	exitButton.Visible=true
-	status.Visible=true
-	status.Text=if order.phase=="Finished" then (if UserInputService.PreferredInput==Enum.PreferredInput.Touch then "Tap" else "Click").." the tray to pick it up"
-		elseif needsHold then tostring(math.floor((order.mixProgress or 0)*100)).."% mixed"
-		elseif order.phase=="Swapping" then "Exchanging trays"
-		elseif order.step=="Pipe" and interactive then
-		tostring((if order.frost[1]>=1 then 1 else 0)+(if order.frost[2]>=1 then 1 else 0)+(if order.frost[3]>=1 then 1 else 0)).." / 3 frosted"
-		elseif order.step=="Fill" then "Filling the cupcake molds"
-		elseif order.step=="ChipsFalling" then "Adding chocolate chips"
-		elseif order.phase=="Dipping" then "Glazing the donuts"
-		elseif order.step=="Glaze" and glazeMismatch then "Choose a different glaze bowl"
-		elseif order.step=="Glaze" and order.glaze then
-			(if UserInputService.PreferredInput==Enum.PreferredInput.Touch then "Tap" else "Click").." the tray to pick it up"
-		elseif order.step=="Glaze" then "Choose a glaze bowl"
-		elseif interactive then tostring(order.count).." / 3" else "Tray nearly ready"
-	local touch=UserInputService.PreferredInput==Enum.PreferredInput.Touch
-	hint.Text=if order.phase=="Finished" then "Cupcakes ready" elseif order.phase=="Dipping" then "Dipping the rings" elseif not interactive then "Give it a moment"
-		elseif order.step=="Chips" then "Use the chip dispenser"
-		elseif order.step=="Scoop" then (if touch then "Tap" else "Click").." an empty spot on the tray"
-		elseif order.step=="Cut" then "Press each dough center"
-		elseif order.step=="Mix" then "Hold the mixer switch"
-		elseif order.step=="Pipe" then "Hold over a cupcake to pipe the frosting."
+	local showWarning = order.phase == "Finish" and order.step == "Glaze" and glazeMismatch
+	stationPanel.BackgroundColor3 = if showWarning then warningColor else cream
+	warningStroke.Enabled = showWarning
+	local isInteractive = order.phase == "Prep" or order.phase == "Finish"
+	local canUseWells = isInteractive and (order.step == "Scoop" or order.step == "Cut")
+	local canFinish = order.step == "Glaze" or order.step == "Pipe"
+	requiresMixerHold = isInteractive and order.step == "Mix"
+	if not requiresMixerHold then
+		stopMixerHold()
+	end
+	holdProgressFill.Size = UDim2.fromScale(order.mixProgress or 0, 1)
+	holdProgressBar.Visible = requiresMixerHold
+	leaveStationButton.Visible = true
+	stationStatusLabel.Visible = true
+	stationStatusLabel.Text = if order.phase == "Finished"
+		then (if UserInputService.PreferredInput == Enum.PreferredInput.Touch then "Tap" else "Click")
+			.. " the tray to pick it up"
+		elseif requiresMixerHold then tostring(math.floor((order.mixProgress or 0) * 100)) .. "% mixed"
+		elseif order.phase == "Swapping" then "Exchanging trays"
+		elseif order.step == "Pipe" and isInteractive then tostring(
+			(if order.frost[1] >= 1 then 1 else 0)
+				+ (if order.frost[2] >= 1 then 1 else 0)
+				+ (if order.frost[3] >= 1 then 1 else 0)
+		) .. " / 3 frosted"
+		elseif order.step == "Fill" then "Filling the cupcake molds"
+		elseif order.step == "ChipsFalling" then "Adding chocolate chips"
+		elseif order.phase == "Dipping" then "Glazing the donuts"
+		elseif order.step == "Glaze" and glazeMismatch then "Choose a different glaze bowl"
+		elseif order.step == "Glaze" and order.glaze then (if UserInputService.PreferredInput
+				== Enum.PreferredInput.Touch
+			then "Tap"
+			else "Click") .. " the tray to pick it up"
+		elseif order.step == "Glaze" then "Choose a glaze bowl"
+		elseif isInteractive then tostring(order.count) .. " / 3"
+		else "Tray nearly ready"
+	local isTouch = UserInputService.PreferredInput == Enum.PreferredInput.Touch
+	stationHintLabel.Text = if order.phase == "Finished"
+		then "Cupcakes ready"
+		elseif order.phase == "Dipping" then "Dipping the rings"
+		elseif not isInteractive then "Give it a moment"
+		elseif order.step == "Chips" then "Use the chip dispenser"
+		elseif order.step == "Scoop" then (if isTouch then "Tap" else "Click") .. " an empty spot on the tray"
+		elseif order.step == "Cut" then "Press each dough center"
+		elseif order.step == "Mix" then "Hold the mixer switch"
+		elseif order.step == "Pipe" then "Hold over a cupcake to pipe the frosting."
 		elseif glazeMismatch then "Check the order ticket and redip"
 		else "Glaze the donuts"
-	targetsGui.Enabled=control.Visible and (canWell or needsHold or (interactive and canFinish) or station=="Finish" or (interactive and order.step=="Chips"))
+	stationTargetsGui.Enabled = stationPanel.Visible
+		and (
+			canUseWells
+			or requiresMixerHold
+			or (isInteractive and canFinish)
+			or activeStationKey == "Finish"
+			or (isInteractive and order.step == "Chips")
+		)
 end
 
-remote.OnClientEvent:Connect(function(action,id,key,removal)
-	if action=="OvenDone" then
-		if currentId==id and station==key then close(removal==true) end
-		return
-	elseif action=="Shop" then
-		refreshShop(); ProximityPromptService.Enabled=false; shop.Visible=true; return
-	elseif action=="CheckTicket" then
-		if station=="Finish" and currentId==id then
-			glazeMismatch=true
-			refresh()
-			warningStroke.Thickness=3
-			TweenService:Create(warningStroke,TweenInfo.new(.36),{Thickness=1.6}):Play()
-		else
-			receipts+=1
-			local revision=receipts
-			paid.Text="Check the order ticket and redip"
-			receipt.BackgroundColor3=warningColor
-			receipt.Visible=not shop.Visible
-			task.delay(2.6,function() if receipts==revision then receipt.Visible=false end end)
+bakeryActionRemote.OnClientEvent:Connect(
+	function(action, orderIdOrUpgradeName, stationKey, isUnloading, applianceView: StationView?)
+		if action == "Focus" or action == "Shop" then
+			recipeCard.dismiss()
 		end
-		return
-	elseif action=="Bought" or action=="HandsFull" or action=="TraySetAside" then
-		receipts+=1
-		local revision=receipts
-		receipt.BackgroundColor3=mint
-		paid.Text=if action=="Bought" then tostring(id).." installed" elseif action=="HandsFull" then "Set down your carried tray first" else "Spare tray set aside"
-		receipt.Visible=not shop.Visible
-		task.delay(2.6,function() if receipts==revision then receipt.Visible=false end end)
-		return
-	end
-	if action~="Focus" then return end
-	local camera=workspace.CurrentCamera
-	local view=stations[key]
-	if not camera or not view then return end
-	glazeMismatch=false
-	if station then close() end
-	station=key
-	currentId=id
-	if removal then
-		local bakery=workspace:FindFirstChild("SprinkleBakery")
-		local props=bakery and bakery:FindFirstChild("OrderProps")
-		local tray=props and props:FindFirstChild("Tray_"..id)
-		local pan=tray and tray:FindFirstChild("Pan")
-		if pan and pan:IsA("BasePart") then removalPan=pan end
-	end
-	focusRevision+=1
-	local revision=focusRevision
-	originalFov=camera.FieldOfView
-	originalCFrame=camera.CFrame
-	originalFocus=camera.Focus
-	promptsWereEnabled=ProximityPromptService.Enabled
-	ProximityPromptService.Enabled=false
-	camera.CameraType=Enum.CameraType.Scriptable
-	local character=player.Character
-	if character then
-		for _, part in character:GetDescendants() do
-			if part:IsA("BasePart") then hidden[part]=part.LocalTransparencyModifier; part.LocalTransparencyModifier=1 end
+		if action == "TransferDone" then
+			if focusedOrderId == orderIdOrUpgradeName and activeStationKey == stationKey then
+				closeStation(isUnloading == true)
+			end
+			return
+		elseif action == "Shop" then
+			refreshShop()
+			ProximityPromptService.Enabled = false
+			upgradeShop.Visible = true
+			return
+		elseif action == "CheckTicket" then
+			if activeStationKey == "Finish" and focusedOrderId == orderIdOrUpgradeName then
+				glazeMismatch = true
+				refreshOrderHUD()
+				warningStroke.Thickness = 3
+				TweenService:Create(warningStroke, TweenInfo.new(0.36), { Thickness = 1.6 }):Play()
+			else
+				notificationRevision += 1
+				local messageRevision = notificationRevision
+				notificationLabel.Text = "Check the order ticket and redip"
+				notificationPanel.BackgroundColor3 = warningColor
+				notificationPanel.Visible = not upgradeShop.Visible
+				task.delay(2.6, function()
+					if notificationRevision == messageRevision then
+						notificationPanel.Visible = false
+					end
+				end)
+			end
+			return
+		elseif action == "Bought" or action == "HandsFull" or action == "TraySetAside" then
+			notificationRevision += 1
+			local messageRevision = notificationRevision
+			notificationPanel.BackgroundColor3 = mint
+			notificationLabel.Text = if action == "Bought"
+				then tostring(orderIdOrUpgradeName) .. " installed"
+				elseif action == "HandsFull" then "Set down your carried tray first"
+				else "Spare tray set aside"
+			notificationPanel.Visible = not upgradeShop.Visible
+			task.delay(2.6, function()
+				if notificationRevision == messageRevision then
+					notificationPanel.Visible = false
+				end
+			end)
+			return
+		end
+		if action ~= "Focus" then
+			return
+		end
+		local camera = workspace.CurrentCamera
+		if applianceView then
+			stationViews[stationKey] = applianceView
+		end
+		local view = stationViews[stationKey]
+		if not camera or not view then
+			return
+		end
+		glazeMismatch = false
+		if activeStationKey then
+			closeStation()
+		end
+		activeStationKey = stationKey
+		focusedOrderId = orderIdOrUpgradeName
+		if isUnloading then
+			local bakery = workspace:FindFirstChild("SprinkleBakery")
+			local orderProps = bakery and bakery:FindFirstChild("OrderProps")
+			local tray = orderProps and orderProps:FindFirstChild("Tray_" .. orderIdOrUpgradeName)
+			local trayPan = tray and tray:FindFirstChild("Pan")
+			if trayPan and trayPan:IsA("BasePart") then
+				unloadingPan = trayPan
+			end
+		end
+		focusRevision += 1
+		local cameraRevision = focusRevision
+		originalFov = camera.FieldOfView
+		originalCameraFrame = camera.CFrame
+		originalFocus = camera.Focus
+		promptsWereEnabled = ProximityPromptService.Enabled
+		ProximityPromptService.Enabled = false
+		camera.CameraType = Enum.CameraType.Scriptable
+		local character = player.Character
+		if character then
+			for _, part in character:GetDescendants() do
+				if part:IsA("BasePart") then
+					hiddenParts[part] = part.LocalTransparencyModifier
+					part.LocalTransparencyModifier = 1
+				end
+			end
+		end
+		local cameraFrame = view.point
+		if stationKey == "Prep" and UserInputService.TouchEnabled and camera.ViewportSize.Y < 500 then
+			-- Give the dispenser knob and tray room below the landscape order tickets.
+			cameraFrame = cameraFrame + Vector3.new(0, 0.34, 0)
+		end
+		stationCameraTween = TweenService:Create(
+			camera,
+			TweenInfo.new(0.29, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+			{ CFrame = cameraFrame, FieldOfView = view.fov }
+		)
+		stationCameraTween:Play()
+		stationCameraTween.Completed:Once(function(playback)
+			if playback ~= Enum.PlaybackState.Completed or focusRevision ~= cameraRevision then
+				return
+			end
+			stationPanel.Visible = stationKey ~= "Transfer"
+			refreshOrderHUD()
+		end)
+		if stationKey == "Transfer" then
+			task.delay(4, function()
+				if focusRevision == cameraRevision then
+					closeStation()
+				end
+			end)
 		end
 	end
-	local point=view.point
-	if key=="Prep" and UserInputService.TouchEnabled and camera.ViewportSize.Y<500 then
-		-- Give the dispenser knob and tray room below the landscape order tickets.
-		point=point+Vector3.new(0,.34,0)
-	end
-	cameraTween=TweenService:Create(camera,TweenInfo.new(.29,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),{CFrame=point,FieldOfView=view.fov})
-	cameraTween:Play()
-	cameraTween.Completed:Once(function(playback)
-		if playback~=Enum.PlaybackState.Completed or focusRevision~=revision then return end
-		control.Visible=string.sub(key,1,4)~="Oven"
-		refresh()
-	end)
-	if string.sub(key,1,4)=="Oven" then task.delay(4,function() if focusRevision==revision then close() end end) end
-end)
+)
 
-UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(refresh)
-player:GetAttributeChangedSignal("BakeryOrders"):Connect(refresh)
-player:GetAttributeChangedSignal("BakeryCoins"):Connect(refresh)
-player:GetAttributeChangedSignal("BakeryUpgrades"):Connect(refresh)
-shop:GetPropertyChangedSignal("Visible"):Connect(refresh)
-gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() layoutTickets(); refreshShop() end)
+UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(refreshOrderHUD)
+player:GetAttributeChangedSignal("BakeryWaiting"):Connect(refreshOrderHUD)
+player:GetAttributeChangedSignal("BakeryOrders"):Connect(refreshOrderHUD)
+player:GetAttributeChangedSignal("BakeryCoins"):Connect(refreshOrderHUD)
+player:GetAttributeChangedSignal("BakeryUpgrades"):Connect(refreshOrderHUD)
+upgradeShop:GetPropertyChangedSignal("Visible"):Connect(refreshOrderHUD)
+orderHUD:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+	layoutTickets()
+	refreshShop()
+end)
 player:GetAttributeChangedSignal("BakerySales"):Connect(function()
-	local count=player:GetAttribute("BakerySales")
-	local price=player:GetAttribute("BakeryLastPrice")
-	if typeof(count)~="number" or count==0 or typeof(price)~="number" then return end
-	receipts+=1
-	local revision=receipts
-	receipt.BackgroundColor3=mint
-	paid.Text="+" .. price .. " coins"
-	receipt.Visible=true
-	task.delay(2.6,function() if receipts==revision then receipt.Visible=false end end)
+	local saleCount = player:GetAttribute("BakerySales")
+	local lastSalePrice = player:GetAttribute("BakeryLastPrice")
+	if typeof(saleCount) ~= "number" or saleCount == 0 or typeof(lastSalePrice) ~= "number" then
+		return
+	end
+	notificationRevision += 1
+	local messageRevision = notificationRevision
+	notificationPanel.BackgroundColor3 = mint
+	notificationLabel.Text = "+" .. lastSalePrice .. " coins"
+	notificationPanel.Visible = true
+	task.delay(2.6, function()
+		if notificationRevision == messageRevision then
+			notificationPanel.Visible = false
+		end
+	end)
 end)
 
 -- A replicated pan can reach the carrier before the completion event.
-RunService:BindToRenderStep("BakeryOvenHandoff",Enum.RenderPriority.Camera.Value-1,function()
-	if removalPan and (not removalPan.Anchored or removalPan.Position.Y>2.5) then close(true) end
+RunService:BindToRenderStep("BakeryCookingHandoff", Enum.RenderPriority.Camera.Value - 1, function()
+	local handoffHeight = activeStationKey and stationViews[activeStationKey].handoffHeight
+	if unloadingPan and (not unloadingPan.Anchored or (handoffHeight and unloadingPan.Position.Y > handoffHeight)) then
+		closeStation(true)
+	end
 end)
 
 RunService.RenderStepped:Connect(function()
-	for i,order in orders do
-		if order.phase=="Baking" then
-			local remaining=math.max(0,order.endsAt-workspace:GetServerTimeNow())
-			tickets[i].fill.Size=UDim2.fromScale(math.clamp(1-remaining/order.duration,0,1),1)
-			tickets[i].stage.Text=string.format("Oven %d · %ds",order.oven or 1,math.ceil(remaining))
+	for counterSlot, order in ordersBySlot do
+		if order.phase == "Cooking" then
+			local secondsRemaining = math.max(0, order.endsAt - workspace:GetServerTimeNow())
+			orderTickets[counterSlot].cookFill.Size =
+				UDim2.fromScale(math.clamp(1 - secondsRemaining / order.duration, 0, 1), 1)
+			orderTickets[counterSlot].statusLabel.Text =
+				string.format("%s · %ds", order.equipment or cookingText(order).equipment, math.ceil(secondsRemaining))
 		end
 	end
-	local char=player.Character
-	local root=char and char:FindFirstChild("HumanoidRootPart")
-	if shop.Visible and (not root or not root:IsA("BasePart") or (root.Position-Config.shopPosition).Magnitude>7.05) then
+	local character = player.Character
+	local characterRoot = character and character:FindFirstChild("HumanoidRootPart")
+	if
+		upgradeShop.Visible
+		and (
+			not characterRoot
+			or not characterRoot:IsA("BasePart")
+			or (characterRoot.Position - Config.shopPosition).Magnitude > 7.05
+		)
+	then
 		closeShop()
 	end
-	if not station then return end
-	local camera=workspace.CurrentCamera
-	if not camera or not root or not root:IsA("BasePart") or (root.Position-stations[station].target).Magnitude>7.05 then close(); return end
-	local order=find(currentId)
-	if pipeInput and (pipeInput.UserInputState==Enum.UserInputState.End or pipeInput.UserInputState==Enum.UserInputState.Cancel) then stopPipe() end
-	if mixInput and (mixInput.UserInputState==Enum.UserInputState.End or mixInput.UserInputState==Enum.UserInputState.Cancel) then cancelHold() end
-	if order and targetsGui.Enabled then
-		local chipPoint,chipVisible=camera:WorldToViewportPoint(Config.chipOutlet+Vector3.new(0,.50,.15))
-		chipTarget.Position=UDim2.fromOffset(chipPoint.X,chipPoint.Y)
-		chipTarget.Visible=station=="Prep" and order.step=="Chips" and chipVisible
-		local leverPoint,leverVisible=camera:WorldToViewportPoint(Config.chipOutlet+Vector3.new(.49,.31,.20))
-		chipLever.Position=UDim2.fromOffset(leverPoint.X,leverPoint.Y)
-		chipLever.Visible=station=="Prep" and order.step=="Chips" and leverVisible
-		local mixerPoint,mixerVisible=camera:WorldToViewportPoint(Config.mixerSwitch)
-		local mixerScale=math.clamp(camera.ViewportSize.Y/520,.72,1.4)
-		mixerTarget.Size=UDim2.fromOffset(60*mixerScale,58*mixerScale)
-		mixerTarget.Position=UDim2.fromOffset(mixerPoint.X,mixerPoint.Y)
-		mixerTarget.Visible=needsHold and mixerVisible
-		local waiting=false
-		for _,other in orders do if other.phase=="FinishWaiting" then waiting=true; break end end
-		local sparePoint,spareVisible=camera:WorldToViewportPoint(Vector3.new(21,4.0,-12.0))
-		swapLabel.Position=UDim2.fromOffset(sparePoint.X,sparePoint.Y+14)
-		swapLabel.Text=if UserInputService.PreferredInput==Enum.PreferredInput.Touch then "Tap tray to swap" else "Click tray to swap"
-		swapLabel.Visible=station=="Finish" and waiting and spareVisible and (order.phase=="Finish" or order.phase=="Finished")
-		local piping=order.step=="Pipe" and order.phase=="Finish"
-		local prepWells=station=="Prep" and (order.step=="Scoop" or order.step=="Cut")
-		local glazing=order.step=="Glaze" and order.phase=="Finish"
-		for i,well in wells do
-			local point,visible=camera:WorldToViewportPoint(if piping then Vector3.new(17.35+(i-2)*1.08,4.04,-12.73)
-				else Vector3.new(-4.1+(i-2)*1.08,3.67,-13.3))
-			well.Position=UDim2.fromOffset(point.X,point.Y)
-			well.Visible=visible and ((piping and order.frost[i]<1) or (prepWells and not order.filled[i]))
+	if not activeStationKey then
+		return
+	end
+	local camera = workspace.CurrentCamera
+	if
+		not camera
+		or not characterRoot
+		or not characterRoot:IsA("BasePart")
+		or (characterRoot.Position - stationViews[activeStationKey].target).Magnitude > 7.05
+	then
+		closeStation()
+		return
+	end
+	local order = findOrder(focusedOrderId)
+	if
+		pipingInput
+		and (
+			pipingInput.UserInputState == Enum.UserInputState.End
+			or pipingInput.UserInputState == Enum.UserInputState.Cancel
+		)
+	then
+		stopPiping()
+	end
+	if
+		mixerInput
+		and (
+			mixerInput.UserInputState == Enum.UserInputState.End
+			or mixerInput.UserInputState == Enum.UserInputState.Cancel
+		)
+	then
+		stopMixerHold()
+	end
+	if order and stationTargetsGui.Enabled then
+		local chipPoint, chipVisible = camera:WorldToViewportPoint(Config.chipOutlet + Vector3.new(0, 0.50, 0.15))
+		chipDispenserButton.Position = UDim2.fromOffset(chipPoint.X, chipPoint.Y)
+		chipDispenserButton.Visible = activeStationKey == "Prep" and order.step == "Chips" and chipVisible
+		local leverPoint, leverVisible = camera:WorldToViewportPoint(Config.chipOutlet + Vector3.new(0.49, 0.31, 0.20))
+		chipLeverButton.Position = UDim2.fromOffset(leverPoint.X, leverPoint.Y)
+		chipLeverButton.Visible = activeStationKey == "Prep" and order.step == "Chips" and leverVisible
+		local mixerPoint, mixerVisible = camera:WorldToViewportPoint(Config.mixerSwitch)
+		local mixerScale = math.clamp(camera.ViewportSize.Y / 520, 0.72, 1.4)
+		mixerSwitchButton.Size = UDim2.fromOffset(60 * mixerScale, 58 * mixerScale)
+		mixerSwitchButton.Position = UDim2.fromOffset(mixerPoint.X, mixerPoint.Y)
+		mixerSwitchButton.Visible = requiresMixerHold and mixerVisible
+		local hasWaitingTray = false
+		for _, otherOrder in ordersBySlot do
+			if otherOrder.phase == "FinishWaiting" then
+				hasWaitingTray = true
+				break
+			end
 		end
-		for flavor,target in glazeTargets do
-			local position=Config.glazes[flavor].position
-			local point,visible=camera:WorldToViewportPoint(position)
-			local tag=camera:WorldToViewportPoint(position+Vector3.new(0,0,.64))
-			target.Position=UDim2.fromOffset(point.X,point.Y)
-			target.Visible=glazing and visible and (flavor~="Cocoa" or owned.Toppings==true)
-			glazeLabels[flavor].Position=UDim2.fromOffset(tag.X,tag.Y)
-			glazeLabels[flavor].Visible=target.Visible
+		local sparePoint, spareVisible = camera:WorldToViewportPoint(Vector3.new(21, 4.0, -12.0))
+		swapTrayLabel.Position = UDim2.fromOffset(sparePoint.X, sparePoint.Y + 14)
+		swapTrayLabel.Text = if UserInputService.PreferredInput == Enum.PreferredInput.Touch
+			then "Tap tray to swap"
+			else "Click tray to swap"
+		swapTrayLabel.Visible = activeStationKey == "Finish"
+			and hasWaitingTray
+			and spareVisible
+			and (order.phase == "Finish" or order.phase == "Finished")
+		local piping = order.step == "Pipe" and order.phase == "Finish"
+		local prepWells = activeStationKey == "Prep" and (order.step == "Scoop" or order.step == "Cut")
+		local glazing = order.step == "Glaze" and order.phase == "Finish"
+		for wellIndex, wellButton in wellButtons do
+			local wellPoint, wellVisible = camera:WorldToViewportPoint(
+				if piping
+					then Vector3.new(17.35 + (wellIndex - 2) * 1.08, 4.04, -12.73)
+					else Vector3.new(-4.1 + (wellIndex - 2) * 1.08, 3.67, -13.3)
+			)
+			wellButton.Position = UDim2.fromOffset(wellPoint.X, wellPoint.Y)
+			wellButton.Visible = wellVisible
+				and ((piping and order.frost[wellIndex] < 1) or (prepWells and not order.filled[wellIndex]))
 		end
-
+		for flavor, glazeButton in glazeButtons do
+			local bowlPosition = Config.glazes[flavor].position
+			local glazePoint, glazeVisible = camera:WorldToViewportPoint(bowlPosition)
+			local glazeLabel = camera:WorldToViewportPoint(bowlPosition + Vector3.new(0, 0, 0.64))
+			glazeButton.Position = UDim2.fromOffset(glazePoint.X, glazePoint.Y)
+			glazeButton.Visible = glazing and glazeVisible and (flavor ~= "Cocoa" or ownedUpgrades.Toppings == true)
+			glazeLabels[flavor].Position = UDim2.fromOffset(glazeLabel.X, glazeLabel.Y)
+			glazeLabels[flavor].Visible = glazeButton.Visible
+		end
 	end
 end)
-refresh()
+refreshOrderHUD()

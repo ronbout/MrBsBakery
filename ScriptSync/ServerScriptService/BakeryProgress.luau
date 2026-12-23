@@ -1,190 +1,302 @@
 --!strict
-local DataStoreService=game:GetService("DataStoreService")
-local HttpService=game:GetService("HttpService")
-local RunService=game:GetService("RunService")
+local DataStoreService = game:GetService("DataStoreService")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
 
-type Record = {version: number, coins: number, upgrades: {[string]: boolean}, revision: number,
-	session: string?, expires: number?, lastWriter: string?}
-export type Session = {key: string, token: string, coins: number, upgrades: {[string]: boolean},
-	revision: number, saved: number, leaseUntil: number, busy: boolean, closing: boolean, closed: boolean,
-	saveQueued: boolean, player: Player}
+type ProgressRecord = {
+	version: number,
+	coins: number,
+	upgrades: { [string]: boolean },
+	revision: number,
+	session: string?,
+	expires: number?,
+	lastWriter: string?,
+}
+export type Session = {
+	key: string,
+	token: string,
+	coins: number,
+	upgrades: { [string]: boolean },
+	revision: number,
+	saved: number,
+	leaseUntil: number,
+	busy: boolean,
+	closing: boolean,
+	closed: boolean,
+	saveQueued: boolean,
+	player: Player,
+}
 
-local Progress={}
-local leaseSeconds=120
-local studio=RunService:IsStudio()
+local Progress = {}
+local leaseSeconds = 120
+local isStudio = RunService:IsStudio()
 -- Studio playtests intentionally never open the production store.
-local dataStore=if studio then nil else DataStoreService:GetDataStore("BakeryProgress")
-local active: {[Player]: Session} = {}
-local shuttingDown=false
+local progressStore = if isStudio then nil else DataStoreService:GetDataStore("BakeryProgress")
+local sessionsByPlayer: { [Player]: Session } = {}
+local shuttingDown = false
 
-local function valid(value: any): boolean
-	return typeof(value)=="table" and value.version==1
-		and typeof(value.coins)=="number" and value.coins>=0 and value.coins<math.huge and value.coins%1==0
-		and typeof(value.revision)=="number" and value.revision>=0 and value.revision<math.huge and value.revision%1==0
-		and typeof(value.upgrades)=="table"
-		and (value.upgrades.Oven==nil or typeof(value.upgrades.Oven)=="boolean")
-		and (value.upgrades.Toppings==nil or typeof(value.upgrades.Toppings)=="boolean")
-		and (value.session==nil or (typeof(value.session)=="string" and typeof(value.expires)=="number"))
+local function isValidRecord(record: any): boolean
+	return typeof(record) == "table"
+		and record.version == 1
+		and typeof(record.coins) == "number"
+		and record.coins >= 0
+		and record.coins < math.huge
+		and record.coins % 1 == 0
+		and typeof(record.revision) == "number"
+		and record.revision >= 0
+		and record.revision < math.huge
+		and record.revision % 1 == 0
+		and typeof(record.upgrades) == "table"
+		and (record.upgrades.Oven == nil or typeof(record.upgrades.Oven) == "boolean")
+		and (record.upgrades.Toppings == nil or typeof(record.upgrades.Toppings) == "boolean")
+		and (record.session == nil or (typeof(record.session) == "string" and typeof(record.expires) == "number"))
 end
 
-local function defaults(): Record
-	return {version=1,coins=0,upgrades={},revision=0}
+local function defaultRecord(): ProgressRecord
+	return { version = 1, coins = 0, upgrades = {}, revision = 0 }
 end
 
-local function update(key: string, transform: (any) -> Record?, attempts: number): (boolean, any)
-	if not dataStore then return false,nil end
-	local lastError: any
-	for attempt=1,attempts do
-		local ok,result=pcall(function()
-			return dataStore:UpdateAsync(key,transform)
-		end)
-		if ok then return true,result end
-		lastError=result
-		if attempt<attempts then task.wait(.65*2^(attempt-1)) end
+local function updateRecord(
+	profileKey: string,
+	updateTransform: (any) -> ProgressRecord?,
+	maxAttempts: number
+): (boolean, any)
+	local activeStore = progressStore
+	if not activeStore then
+		return false, nil
 	end
-	warn("Bakery progress request failed",lastError)
-	return false,nil
+	local lastError: any
+	for attempt = 1, maxAttempts do
+		local ok, result = pcall(function()
+			return activeStore:UpdateAsync(profileKey, updateTransform)
+		end)
+		if ok then
+			return true, result
+		end
+		lastError = result
+		if attempt < maxAttempts then
+			task.wait(0.65 * 2 ^ (attempt - 1))
+		end
+	end
+	warn("Bakery progress request failed", lastError)
+	return false, nil
 end
 
-local function save(session: Session, release: boolean): boolean
-	if session.closed then return true end
-	if session.busy or (session.closing and not release) then return false end
-	if studio then
-		session.saved=session.revision
-		if release then session.closed=true end
+local function saveSession(session: Session, releaseLease: boolean): boolean
+	if session.closed then
+		return true
+	end
+	if session.busy or (session.closing and not releaseLease) then
+		return false
+	end
+	if isStudio then
+		session.saved = session.revision
+		if releaseLease then
+			session.closed = true
+		end
 		return true
 	end
 
-	session.busy=true
-	local revision,coins,upgrades=session.revision,session.coins,table.clone(session.upgrades)
-	local acknowledged=false
-	local ok,result=update(session.key,function(previous)
-		acknowledged=false
-		if not valid(previous) then return nil end
-		if release and previous.session~=session.token and previous.lastWriter==session.token and previous.revision==revision then
-			-- A previous request may have committed before its response was lost.
-			acknowledged=true
+	session.busy = true
+	local saveRevision, coinsToSave, upgradesToSave = session.revision, session.coins, table.clone(session.upgrades)
+	local alreadySaved = false
+	local ok, savedRecord = updateRecord(session.key, function(previousRecord)
+		alreadySaved = false
+		if not isValidRecord(previousRecord) then
 			return nil
 		end
-		if previous.session~=session.token or previous.revision>revision then return nil end
+		if
+			releaseLease
+			and previousRecord.session ~= session.token
+			and previousRecord.lastWriter == session.token
+			and previousRecord.revision == saveRevision
+		then
+			-- A previous request may have committed before its response was lost.
+			alreadySaved = true
+			return nil
+		end
+		if previousRecord.session ~= session.token or previousRecord.revision > saveRevision then
+			return nil
+		end
 		return {
-			version=1,coins=coins,upgrades=upgrades,revision=revision,lastWriter=session.token,
-			session=if release then nil else session.token,
-			expires=if release then nil else os.time()+leaseSeconds,
+			version = 1,
+			coins = coinsToSave,
+			upgrades = upgradesToSave,
+			revision = saveRevision,
+			lastWriter = session.token,
+			session = if releaseLease then nil else session.token,
+			expires = if releaseLease then nil else os.time() + leaseSeconds,
 		}
-	end,if release then 4 else 3)
-	session.busy=false
-	if ok and (result or acknowledged) then
-		session.saved=revision
-		if release then session.closed=true else session.leaseUntil=result.expires end
+	end, if releaseLease then 4 else 3)
+	session.busy = false
+	if ok and (savedRecord or alreadySaved) then
+		session.saved = saveRevision
+		if releaseLease then
+			session.closed = true
+		else
+			session.leaseUntil = savedRecord.expires
+		end
 		return true
 	end
-	if ok and not result then session.leaseUntil=0 end
+	if ok and not savedRecord then
+		session.leaseUntil = 0
+	end
 	return false
 end
 
 function Progress.close(player: Player)
-	local session=active[player]
-	if not session or session.closing then return end
-	session.closing=true
-	while session.busy do task.wait(.10) end
-	if not save(session,true) then warn("Bakery progress final save unconfirmed for",player.UserId) end
-	active[player]=nil
+	local session = sessionsByPlayer[player]
+	if not session or session.closing then
+		return
+	end
+	session.closing = true
+	while session.busy do
+		task.wait(0.10)
+	end
+	if not saveSession(session, true) then
+		warn("Bakery progress final save unconfirmed for", player.UserId)
+	end
+	sessionsByPlayer[player] = nil
 end
 
 function Progress.open(player: Player): Session?
-	local key="player_"..tostring(player.UserId)
-	local token=HttpService:GenerateGUID(false)
-	local record: Record
-	if studio then
-		record=defaults()
+	local profileKey = "player_" .. tostring(player.UserId)
+	local sessionToken = HttpService:GenerateGUID(false)
+	local record: ProgressRecord
+	if isStudio then
+		record = defaultRecord()
 	else
-		local conflict=false
-		local function claim(previous: any): Record?
-			conflict=false
-			local current=if previous==nil then defaults() else previous
-			if not valid(current) then return nil end
-			if current.session and current.session~=token and current.expires>os.time() then
-				conflict=true
+		local leaseConflict = false
+		local function claimLease(previousRecord: any): ProgressRecord?
+			leaseConflict = false
+			local currentRecord = if previousRecord == nil then defaultRecord() else previousRecord
+			if not isValidRecord(currentRecord) then
 				return nil
 			end
-			local claimed=table.clone(current)
-			claimed.session=token
-			claimed.expires=os.time()+leaseSeconds
-			return claimed
+			if
+				currentRecord.session
+				and currentRecord.session ~= sessionToken
+				and currentRecord.expires > os.time()
+			then
+				leaseConflict = true
+				return nil
+			end
+			local claimedRecord = table.clone(currentRecord)
+			claimedRecord.session = sessionToken
+			claimedRecord.expires = os.time() + leaseSeconds
+			return claimedRecord
 		end
-		local ok,result=update(key,claim,4)
-		for attempt=1,3 do
-			if not ok or result or not conflict or shuttingDown or not player.Parent then break end
+		local ok, loadedRecord = updateRecord(profileKey, claimLease, 4)
+		for attempt = 1, 3 do
+			if not ok or loadedRecord or not leaseConflict or shuttingDown or not player.Parent then
+				break
+			end
 			task.wait(attempt)
-			ok,result=update(key,claim,2)
+			ok, loadedRecord = updateRecord(profileKey, claimLease, 2)
 		end
-		if not ok or not result then return nil end
-		record=result
+		if not ok or not loadedRecord then
+			return nil
+		end
+		record = loadedRecord
 	end
-	local session: Session={
-		key=key,token=token,coins=record.coins,upgrades=table.clone(record.upgrades),revision=record.revision,
-		saved=record.revision,leaseUntil=record.expires or math.huge,busy=false,closing=false,closed=false,
-		saveQueued=false,player=player,
+	local session: Session = {
+		key = profileKey,
+		token = sessionToken,
+		coins = record.coins,
+		upgrades = table.clone(record.upgrades),
+		revision = record.revision,
+		saved = record.revision,
+		leaseUntil = record.expires or math.huge,
+		busy = false,
+		closing = false,
+		closed = false,
+		saveQueued = false,
+		player = player,
 	}
-	active[player]=session
-	if shuttingDown or not player.Parent then Progress.close(player); return nil end
-	player:SetAttribute("BakeryCoins",session.coins)
+	sessionsByPlayer[player] = session
+	if shuttingDown or not player.Parent then
+		Progress.close(player)
+		return nil
+	end
+	player:SetAttribute("BakeryCoins", session.coins)
 	return session
 end
 
 function Progress.current(player: Player): Session?
-	local session=active[player]
-	if session and not shuttingDown and not session.closing and os.time()<session.leaseUntil then return session end
+	local session = sessionsByPlayer[player]
+	if session and not shuttingDown and not session.closing and os.time() < session.leaseUntil then
+		return session
+	end
 	return nil
 end
 
-local function changed(session: Session)
-	session.revision+=1
-	session.player:SetAttribute("BakeryCoins",session.coins)
-	if studio or session.saveQueued then return end
-	session.saveQueued=true
-	task.delay(10,function()
-		session.saveQueued=false
-		if session.revision~=session.saved then save(session,false) end
+local function markSessionChanged(session: Session)
+	session.revision += 1
+	session.player:SetAttribute("BakeryCoins", session.coins)
+	if isStudio or session.saveQueued then
+		return
+	end
+	session.saveQueued = true
+	task.delay(10, function()
+		session.saveQueued = false
+		if session.revision ~= session.saved then
+			saveSession(session, false)
+		end
 	end)
 end
 
 function Progress.reward(player: Player, amount: number): boolean
-	local session=Progress.current(player)
-	if not session then return false end
-	session.coins+=amount
-	changed(session)
+	local session = Progress.current(player)
+	if not session then
+		return false
+	end
+	session.coins += amount
+	markSessionChanged(session)
 	return true
 end
 
-function Progress.purchase(player: Player, id: string, cost: number): boolean
-	local session=Progress.current(player)
-	if not session or (id~="Oven" and id~="Toppings") or session.upgrades[id] or session.coins<cost then return false end
-	session.coins-=cost
-	session.upgrades[id]=true
-	changed(session)
+function Progress.purchase(player: Player, upgradeId: string, upgradeCost: number): boolean
+	local session = Progress.current(player)
+	if
+		not session
+		or (upgradeId ~= "Oven" and upgradeId ~= "Toppings")
+		or session.upgrades[upgradeId]
+		or session.coins < upgradeCost
+	then
+		return false
+	end
+	session.coins -= upgradeCost
+	session.upgrades[upgradeId] = true
+	markSessionChanged(session)
 	return true
 end
 
-if not studio then
+if not isStudio then
 	task.spawn(function()
 		while not shuttingDown do
 			task.wait(35)
-			if shuttingDown then break end
-			for _,session in active do
+			if shuttingDown then
+				break
+			end
+			for _, session in sessionsByPlayer do
 				task.spawn(function()
-					if session.revision~=session.saved or session.leaseUntil-os.time()<85 then save(session,false) end
+					if session.revision ~= session.saved or session.leaseUntil - os.time() < 85 then
+						saveSession(session, false)
+					end
 				end)
 			end
 		end
 	end)
 
 	game:BindToClose(function()
-		shuttingDown=true
-		for player in active do task.spawn(Progress.close,player) end
-		local deadline=os.clock()+26
-		while next(active) and os.clock()<deadline do task.wait(.1) end
+		shuttingDown = true
+		for player in sessionsByPlayer do
+			task.spawn(Progress.close, player)
+		end
+		local shutdownDeadline = os.clock() + 26
+		while next(sessionsByPlayer) and os.clock() < shutdownDeadline do
+			task.wait(0.1)
+		end
 	end)
 end
 
