@@ -61,7 +61,6 @@ local ordersBySlot: { [number]: BakeryOrder } = {}
 local saleCount = 0
 local baker: Player? = nil
 local selectedOrderId: number? = nil
-local explicitlySelectedOrderId: number? = nil
 local swappingTrays = false
 
 local bakeryActionRemote = Instance.new("RemoteEvent")
@@ -193,27 +192,26 @@ local function isSelectable(order: BakeryOrder): boolean
 	return order.phase ~= "Paid"
 end
 
-local function getSelectedOrder(): BakeryOrder?
-	local selectedOrder = findFirstOrder(function(order)
-		return order.id == selectedOrderId and isSelectable(order)
-	end)
-	return selectedOrder or findFirstOrder(isSelectable)
-end
-
-local function findEligibleOrder(phase: string): (BakeryOrder?, boolean)
+local function resolveOrderSelection(isEligible: (BakeryOrder) -> boolean): (BakeryOrder?, boolean)
 	local leftOrder, rightOrder = ordersBySlot[1], ordersBySlot[2]
-	local eligibleLeftOrder = if leftOrder and leftOrder.phase == phase then leftOrder else nil
-	local eligibleRightOrder = if rightOrder and rightOrder.phase == phase then rightOrder else nil
+	local eligibleLeftOrder = if leftOrder and isEligible(leftOrder) then leftOrder else nil
+	local eligibleRightOrder = if rightOrder and isEligible(rightOrder) then rightOrder else nil
 	if eligibleLeftOrder and eligibleRightOrder then
-		if explicitlySelectedOrderId == eligibleLeftOrder.id then
+		if selectedOrderId == eligibleLeftOrder.id then
 			return eligibleLeftOrder, false
 		end
-		if explicitlySelectedOrderId == eligibleRightOrder.id then
+		if selectedOrderId == eligibleRightOrder.id then
 			return eligibleRightOrder, false
 		end
 		return nil, true
 	end
 	return eligibleLeftOrder or eligibleRightOrder, false
+end
+
+local function findEligibleOrder(phase: string): (BakeryOrder?, boolean)
+	return resolveOrderSelection(function(order)
+		return order.phase == phase
+	end)
 end
 
 local function getCarriedOrder(): BakeryOrder?
@@ -288,11 +286,8 @@ local function setPromptAction(prompt: ProximityPrompt, action: string?)
 end
 
 local function publishOrderState()
-	local selectedOrder = getSelectedOrder()
+	local selectedOrder = resolveOrderSelection(isSelectable)
 	selectedOrderId = if selectedOrder then selectedOrder.id else nil
-	if explicitlySelectedOrderId ~= selectedOrderId then
-		explicitlySelectedOrderId = nil
-	end
 	local carriedOrder = getCarriedOrder()
 	local prepOrder = getPrepOrder()
 	local finishOrder = getFinishOrder()
@@ -1112,9 +1107,8 @@ bakeryActionRemote.OnServerEvent:Connect(function(player, orderId, action, actio
 		return
 	end
 	if action == "Select" then
-		if isSelectable(order) and explicitlySelectedOrderId ~= orderId then
+		if isSelectable(order) and selectedOrderId ~= orderId then
 			selectedOrderId = orderId
-			explicitlySelectedOrderId = orderId
 			publishOrderState()
 		end
 		return
@@ -1300,7 +1294,6 @@ local function setBaker(player: Player?)
 		stopPipe(order)
 	end
 	selectedOrderId = nil
-	explicitlySelectedOrderId = nil
 	for counterSlot, order in ordersBySlot do
 		if order.phase ~= "Paid" then
 			releaseOrder(order)
