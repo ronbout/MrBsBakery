@@ -98,6 +98,8 @@ type OrderSnapshot = {
 	count: number,
 	frost: { number },
 	equipment: string?,
+	equipmentInstruction: string?,
+	watching: string?,
 	selected: boolean?,
 	stocked: boolean?,
 	mixProgress: number?,
@@ -614,7 +616,8 @@ for _, flavor in { "Strawberry", "Vanilla", "Cocoa" } do
 	addCorners(glazeLabel, 6)
 	glazeLabels[flavor] = glazeLabel
 end
-local upgradeShop = createPanel("UpgradeShop", orderHUD, UDim2.fromOffset(382, 185), cream)
+local shopHeight = 59 + 63 * #Config.upgrades
+local upgradeShop = createPanel("UpgradeShop", orderHUD, UDim2.fromOffset(382, shopHeight), cream)
 upgradeShop.AnchorPoint = Vector2.new(0.5, 0.5)
 upgradeShop.Position = UDim2.fromScale(0.5, 0.49)
 upgradeShop.ZIndex = 5
@@ -673,11 +676,11 @@ local function refreshShop()
 	shopScale.Scale = math.min(
 		1,
 		math.max(0.65, (orderHUD.AbsoluteSize.X - 18) / 382),
-		math.max(0.65, (orderHUD.AbsoluteSize.Y - 10) / 185)
+		math.max(0.65, (orderHUD.AbsoluteSize.Y - 10) / shopHeight)
 	)
 	for _, upgrade in Config.upgrades do
 		local isInstalled = ownedUpgrades[upgrade.id] == true
-		local canBuy = not isInstalled and coins >= upgrade.cost
+		local canBuy = not isInstalled and coins >= upgrade.cost and Config.canUnlock(upgrade, ownedUpgrades)
 		local buyButton = upgradeButtons[upgrade.id]
 		buyButton.Text = if isInstalled then "Installed" else tostring(upgrade.cost) .. " coins"
 		buyButton.BackgroundColor3 = if isInstalled then mint elseif canBuy then berry else pink
@@ -746,22 +749,22 @@ local function getOrderInstruction(order: OrderSnapshot, equipmentBusy: boolean)
 	local methodText = cookingText(order)
 	local phase = order.phase
 	if phase == "Raw" and equipmentBusy then
-		return methodText.busy
+		return order.equipmentInstruction or "Tray ready · equipment busy"
 	end
 	if phase == "CarryRaw" then
-		return methodText.carry
+		return order.equipmentInstruction or "Load cooking equipment"
 	end
 	if phase == "Loading" then
-		return methodText.loading
+		return order.equipmentInstruction or "Loading tray"
 	end
 	if phase == "Cooking" then
 		return methodText.name
 	end
 	if phase == "Ready" then
-		return methodText.ready
+		return order.equipmentInstruction or "Collect tray"
 	end
 	if phase == "Unloading" then
-		return methodText.unloading
+		return order.equipmentInstruction or "Collecting tray"
 	end
 	return phaseInstructions[phase] or ""
 end
@@ -868,7 +871,7 @@ local function refreshOrderHUD()
 		stationTargetsGui.Enabled = false
 		holdProgressBar.Visible = false
 		leaveStationButton.Visible = true
-		stationHintLabel.Text = cookingText(order).watching
+		stationHintLabel.Text = order.watching or cookingText(order).name
 		return
 	end
 	if
@@ -1108,7 +1111,7 @@ RunService.RenderStepped:Connect(function()
 			orderTickets[counterSlot].cookFill.Size =
 				UDim2.fromScale(math.clamp(1 - secondsRemaining / order.duration, 0, 1), 1)
 			orderTickets[counterSlot].statusLabel.Text =
-				string.format("%s · %ds", order.equipment or cookingText(order).equipment, math.ceil(secondsRemaining))
+				string.format("%s · %ds", order.equipment or cookingText(order).name, math.ceil(secondsRemaining))
 		end
 	end
 	local character = player.Character
@@ -1201,7 +1204,12 @@ RunService.RenderStepped:Connect(function()
 			local glazePoint, glazeVisible = camera:WorldToViewportPoint(bowlPosition)
 			local glazeLabel = camera:WorldToViewportPoint(bowlPosition + Vector3.new(0, 0, 0.64))
 			glazeButton.Position = UDim2.fromOffset(glazePoint.X, glazePoint.Y)
-			glazeButton.Visible = glazing and glazeVisible and (flavor ~= "Cocoa" or ownedUpgrades.Toppings == true)
+			local finish = Recipes.finish(Recipes.definitions[order.recipe], flavor)
+			local requiredUpgrade = finish and finish.requiredUpgrade
+			glazeButton.Visible = glazing
+				and glazeVisible
+				and finish ~= nil
+				and (not requiredUpgrade or ownedUpgrades[requiredUpgrade] == true)
 			glazeLabels[flavor].Position = UDim2.fromOffset(glazeLabel.X, glazeLabel.Y)
 			glazeLabels[flavor].Visible = glazeButton.Visible
 		end

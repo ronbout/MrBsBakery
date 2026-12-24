@@ -190,7 +190,7 @@ function RecipeCard.new(playerGui: PlayerGui)
 		end
 		local cooking = recipe.cooking
 		local methodText = CookingText[cooking.method]
-		addLine(methodColumn, string.format("%s  ·  %d °C", methodText.equipment, cooking.temperatureC), true)
+		addLine(methodColumn, string.format("%s  ·  %d °C", methodText.name, cooking.temperatureC), true)
 		addLine(
 			methodColumn,
 			string.format(methodText.instruction, cooking.gameSeconds, Recipes.firstCookGameSeconds),

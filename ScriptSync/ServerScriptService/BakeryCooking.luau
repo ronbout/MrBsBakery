@@ -9,14 +9,32 @@ export type Batch = {
 	tray: Tray.Batch,
 	count: number,
 	preparation: Preparation.State,
+	animate: (Tray.Batch, number) -> (),
 }
 export type View = { target: Vector3, point: CFrame, fov: number, exit: Vector3?, handoffHeight: number? }
 type IsBatchActive = () -> boolean
 type TrayHandoff = (Vector3?) -> boolean
+export type Methods = { [Recipes.CookingMethod]: boolean }
+export type Presentation = {
+	load: string,
+	watch: string,
+	collect: string,
+	carry: string,
+	loading: string,
+	ready: string,
+	unloading: string,
+	busy: string,
+	watching: string,
+}
 export type Appliance = {
 	id: string,
 	label: string,
-	method: Recipes.CookingMethod,
+	model: Model,
+	methods: Methods,
+	text: Presentation,
+	controls: Controls,
+}
+export type Controls = {
 	prompt: ProximityPrompt,
 	view: View?,
 	load: (Batch, IsBatchActive) -> (),
@@ -26,7 +44,7 @@ export type Appliance = {
 	reset: () -> (),
 }
 export type Phase = "Loading" | "Cooking" | "Ready" | "Unloading"
-type CookingJob = { batch: Batch, phase: Phase }
+type CookingJob = { batch: Batch, phase: Phase, timer: thread? }
 type RegistryEntry = { appliance: Appliance, promptConnection: RBXScriptConnection, job: CookingJob? }
 local appliancesById: { [string]: RegistryEntry } = {}
 local assignmentsByOrderId: { [number]: RegistryEntry } = {}
@@ -40,8 +58,8 @@ end
 
 function Cooking.register(appliance: Appliance)
 	assert(not appliancesById[appliance.id], "Duplicate cooking station " .. appliance.id)
-	appliance.prompt.Enabled = false
-	local promptConnection = appliance.prompt.Triggered:Connect(function(player)
+	appliance.controls.prompt.Enabled = false
+	local promptConnection = appliance.controls.prompt.Triggered:Connect(function(player)
 		local entry = appliancesById[appliance.id]
 		local onInteract = interactionHandler
 		if entry and entry.appliance == appliance and onInteract then
@@ -58,26 +76,34 @@ function Cooking.release(orderId: number)
 		return
 	end
 	assignmentsByOrderId[orderId] = nil
+	local job = entry.job
 	entry.job = nil
-	entry.appliance.reset()
+	if job and job.timer then
+		task.cancel(job.timer)
+	end
+	entry.appliance.model:SetAttribute("OrderId", nil)
+	entry.appliance.controls.reset()
 end
 
-function Cooking.unregister(appliance: Appliance)
+function Cooking.unregister(appliance: Appliance): number?
 	local entry = appliancesById[appliance.id]
 	if not entry or entry.appliance ~= appliance then
-		return
+		return nil
 	end
 	appliancesById[appliance.id] = nil
 	entry.promptConnection:Disconnect()
-	appliance.prompt.Enabled = false
-	if entry.job then
-		Cooking.release(entry.job.batch.id)
+	appliance.controls.prompt.Enabled = false
+	local job = entry.job
+	if job then
+		Cooking.release(job.batch.id)
+		return job.batch.id
 	end
+	return nil
 end
 
 function Cooking.supports(method: Recipes.CookingMethod): boolean
 	for _, entry in appliancesById do
-		if entry.appliance.method == method then
+		if entry.appliance.methods[method] then
 			return true
 		end
 	end
@@ -86,7 +112,7 @@ end
 
 function Cooking.available(method: Recipes.CookingMethod?): boolean
 	for _, entry in appliancesById do
-		if not entry.job and (not method or entry.appliance.method == method) then
+		if not entry.job and (not method or entry.appliance.methods[method]) then
 			return true
 		end
 	end
@@ -98,22 +124,39 @@ function Cooking.label(orderId: number): string?
 	return if entry then entry.appliance.label else nil
 end
 
-local CookingText = require(game:GetService("ReplicatedStorage").source.BakeryCookingText)
+-- Before assignment, only suggest an appliance type if the compatible choices agree.
+function Cooking.presentation(orderId: number, method: Recipes.CookingMethod, freeOnly: boolean): Presentation?
+	local assigned = assignmentsByOrderId[orderId]
+	if assigned then
+		return assigned.appliance.text
+	end
+	local candidate: Presentation? = nil
+	for _, entry in appliancesById do
+		if entry.appliance.methods[method] and (not freeOnly or not entry.job) then
+			if candidate and candidate ~= entry.appliance.text then
+				return nil
+			end
+			candidate = entry.appliance.text
+		end
+	end
+	return candidate
+end
+
 function Cooking.refresh(carriedMethod: Recipes.CookingMethod?, handsFree: boolean)
 	for _, entry in appliancesById do
 		local appliance, job = entry.appliance, entry.job
-		local methodText = CookingText[appliance.method]
+		local equipmentText = appliance.text
 		local promptAction: string? = nil
-		if not job and carriedMethod == appliance.method then
-			promptAction = methodText.load
-		elseif job and job.phase == "Cooking" and appliance.view then
-			promptAction = methodText.watch
+		if not job and carriedMethod and appliance.methods[carriedMethod] then
+			promptAction = equipmentText.load
+		elseif job and job.phase == "Cooking" and appliance.controls.view then
+			promptAction = equipmentText.watch
 		elseif job and job.phase == "Ready" and handsFree then
-			promptAction = methodText.collect
+			promptAction = equipmentText.collect
 		end
-		appliance.prompt.Enabled = promptAction ~= nil
+		appliance.controls.prompt.Enabled = promptAction ~= nil
 		if promptAction then
-			appliance.prompt.ActionText = promptAction
+			appliance.controls.prompt.ActionText = promptAction
 		end
 	end
 end
@@ -130,35 +173,42 @@ function Cooking.dispatch(
 		return false
 	end
 	local recipe = Recipes.definitions[batch.recipe]
-	if batch.count ~= recipe.batchSize or not Preparation.canCook(batch.preparation, recipe, appliance.method) then
+	local method = recipe.cooking.method
+	if
+		not appliance.methods[method]
+		or batch.count ~= recipe.batchSize
+		or not Preparation.canCook(batch.preparation, recipe, method)
+	then
 		return false
 	end
 	local job: CookingJob = { batch = batch, phase = "Loading" }
 	entry.job = job
 	assignmentsByOrderId[batch.id] = entry
+	appliance.model:SetAttribute("OrderId", batch.id)
 	local function isCurrentJob(): boolean
 		return entry.job == job
 	end
 	onPhaseChanged("Loading", nil)
-	appliance.load(batch, isCurrentJob)
+	appliance.controls.load(batch, isCurrentJob)
 	if not isCurrentJob() then
 		return false
 	end
 	local cookSeconds = if isIntroductoryBatch() then Recipes.firstCookGameSeconds else recipe.cooking.gameSeconds
 	job.phase = "Cooking"
-	appliance.cook(batch, recipe.cooking, cookSeconds)
+	appliance.controls.cook(batch, recipe.cooking, cookSeconds)
 	if not isCurrentJob() then
 		return false
 	end
 	onPhaseChanged("Cooking", cookSeconds)
-	task.delay(cookSeconds, function()
+	job.timer = task.delay(cookSeconds, function()
+		job.timer = nil
 		if not isCurrentJob() then
 			return
 		end
 		batch.preparation.cooked = batch.count
-		batch.preparation.cookedMethod = appliance.method
+		batch.preparation.cookedMethod = method
 		job.phase = "Ready"
-		appliance.ready()
+		appliance.controls.ready()
 		onPhaseChanged("Ready", nil)
 	end)
 	return true
@@ -174,12 +224,12 @@ function Cooking.collect(appliance: Appliance, orderId: number, handoffTray: Tra
 		return false
 	end
 	job.phase = "Unloading"
-	appliance.prompt.Enabled = false
+	appliance.controls.prompt.Enabled = false
 	local trayTransferred = false
 	local function isCurrentJob(): boolean
 		return entry.job == job
 	end
-	appliance.unload(job.batch, isCurrentJob, function(exitDirection)
+	appliance.controls.unload(job.batch, isCurrentJob, function(exitDirection)
 		if trayTransferred or not isCurrentJob() then
 			return false
 		end

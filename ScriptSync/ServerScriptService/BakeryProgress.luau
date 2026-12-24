@@ -3,6 +3,8 @@ local DataStoreService = game:GetService("DataStoreService")
 local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
 
+local Config = require(game:GetService("ReplicatedStorage").source.BakeryConfig)
+
 type ProgressRecord = {
 	version: number,
 	coins: number,
@@ -35,6 +37,16 @@ local progressStore = if isStudio then nil else DataStoreService:GetDataStore("B
 local sessionsByPlayer: { [Player]: Session } = {}
 local shuttingDown = false
 
+local function validUpgrades(upgrades: { [string]: unknown }): boolean
+	for _, upgrade in Config.upgrades do
+		local owned = upgrades[upgrade.id]
+		if owned ~= nil and typeof(owned) ~= "boolean" then
+			return false
+		end
+	end
+	return true
+end
+
 local function isValidRecord(record: any): boolean
 	return typeof(record) == "table"
 		and record.version == 1
@@ -47,8 +59,7 @@ local function isValidRecord(record: any): boolean
 		and record.revision < math.huge
 		and record.revision % 1 == 0
 		and typeof(record.upgrades) == "table"
-		and (record.upgrades.Oven == nil or typeof(record.upgrades.Oven) == "boolean")
-		and (record.upgrades.Toppings == nil or typeof(record.upgrades.Toppings) == "boolean")
+		and validUpgrades(record.upgrades)
 		and (record.session == nil or (typeof(record.session) == "string" and typeof(record.expires) == "number"))
 end
 
@@ -255,23 +266,27 @@ function Progress.reward(player: Player, amount: number): boolean
 	return true
 end
 
-function Progress.purchase(player: Player, upgradeId: string, upgradeCost: number): boolean
+function Progress.purchase(player: Player, upgrade: Config.Upgrade): boolean
 	local session = Progress.current(player)
 	if
 		not session
-		or (upgradeId ~= "Oven" and upgradeId ~= "Toppings")
-		or session.upgrades[upgradeId]
-		or session.coins < upgradeCost
+		or not table.find(Config.upgrades, upgrade)
+		or session.upgrades[upgrade.id]
+		or session.coins < upgrade.cost
+		or not Config.canUnlock(upgrade, session.upgrades)
 	then
 		return false
 	end
-	session.coins -= upgradeCost
-	session.upgrades[upgradeId] = true
+	session.coins -= upgrade.cost
+	session.upgrades[upgrade.id] = true
 	markSessionChanged(session)
 	return true
 end
 
-if not isStudio then
+function Progress.start()
+	if isStudio then
+		return
+	end
 	task.spawn(function()
 		while not shuttingDown do
 			task.wait(35)
